@@ -39,6 +39,23 @@ function formatNowTime(): string {
   });
 }
 
+async function postPortalAction<T = Record<string, unknown>>(
+  action: string,
+  payload?: Record<string, unknown>
+): Promise<(T & { dbConfigured?: boolean; ok?: boolean; error?: string }) | null> {
+  try {
+    const res = await fetch('/api/portal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, payload }),
+    });
+    const data = await res.json();
+    return data;
+  } catch {
+    return null;
+  }
+}
+
 interface AppState {
   demoAuthenticated: boolean;
   demoRole: UserRole;
@@ -53,6 +70,9 @@ interface AppState {
   handoverRecords: HandoverRecord[];
   adminParents: AdminParentSummary[];
   activeToast: NotificationItem | null;
+
+  // DB Hydration
+  hydrateFromServer: (portal: 'parent' | 'admin' | 'driver') => Promise<void>;
 
   // Auth Actions
   syncClerkUser: (user: {
@@ -111,7 +131,7 @@ interface AppState {
     reason?: string;
     date: string;
     time: string;
-  }) => PickupRequest | null;
+  }) => Promise<PickupRequest | null>;
   verifyPickupRequest: (id: string, staffName?: string) => void;
   completePickupHandover: (id: string, staffName?: string) => void;
 
@@ -146,6 +166,51 @@ export const useAppStore = create<AppState>()(
       handoverRecords: INITIAL_HANDOVER_RECORDS,
       adminParents: ADMIN_PARENTS_LIST,
       activeToast: null,
+
+      hydrateFromServer: async (portal) => {
+        try {
+          const res = await fetch(`/api/portal?portal=${portal}`, {
+            cache: 'no-store',
+          });
+          if (res.status === 401 && (portal === 'admin' || portal === 'driver')) {
+            if (get().demoAuthenticated) {
+              get().logoutDemo();
+            }
+            return;
+          }
+          if (!res.ok) return;
+          const data = await res.json();
+          if (!data?.dbConfigured) return;
+
+          if (portal === 'admin') {
+            set({
+              adminParents: data.adminParents || [],
+              children: data.children || [],
+              caregivers: data.caregivers || [],
+              drivers: data.drivers || [],
+              pickupRequests: data.pickupRequests || [],
+              handoverRecords: data.handoverRecords || [],
+              notifications: data.notifications || [],
+            });
+          } else if (portal === 'driver') {
+            set({
+              loggedInDriver: data.loggedInDriver || get().loggedInDriver,
+              children: data.children || [],
+            });
+          } else {
+            set((state) => ({
+              currentUser: data.currentUser || state.currentUser,
+              children: data.children || [],
+              caregivers: data.caregivers || [],
+              pickupRequests: data.pickupRequests || [],
+              notifications: data.notifications || [],
+              drivers: data.drivers || state.drivers,
+            }));
+          }
+        } catch {
+          // Keep existing local state if network fails
+        }
+      },
 
       syncClerkUser: (clerkInfo) => {
         const cur = get().currentUser;
@@ -186,6 +251,43 @@ export const useAppStore = create<AppState>()(
 
       loginDriver: async (username, password) => {
         const cleanUser = sanitizeInput(username).toLowerCase();
+
+        try {
+          const res = await fetch('/api/driver-auth', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: cleanUser, password }),
+          });
+          const data = await res.json();
+          if (!data?.useLocalFallback) {
+            if (!res.ok || !data?.ok) {
+              return {
+                ok: false,
+                error:
+                  data?.error ||
+                  'Invalid driver username or password. Ask your School Admin to create your driver login.',
+              };
+            }
+            const driver = data.driver as DriverAccount;
+            set({
+              demoAuthenticated: true,
+              demoRole: 'driver',
+              loggedInDriver: driver,
+              currentUser: {
+                id: driver.id,
+                name: driver.name,
+                email: `${driver.username}@driver.momsconnect.in`,
+                phone: driver.phone,
+                role: 'driver',
+              },
+            });
+            await get().hydrateFromServer('driver');
+            return { ok: true, driver };
+          }
+        } catch {
+          // fallback below if network/DB not configured
+        }
+
         const hashed = await hashSecret(password);
         const found = get().drivers.find(
           (d) =>
@@ -220,6 +322,8 @@ export const useAppStore = create<AppState>()(
       },
 
       logoutDemo: () => {
+        fetch('/api/admin-auth', { method: 'DELETE' }).catch(() => {});
+        fetch('/api/driver-auth', { method: 'DELETE' }).catch(() => {});
         set({
           demoAuthenticated: false,
           demoRole: 'parent',
@@ -232,9 +336,30 @@ export const useAppStore = create<AppState>()(
         set((state) => ({
           currentUser: { ...state.currentUser, ...updates },
         }));
+        postPortalAction('update_profile', {
+          name: updates.name,
+          phone: updates.phone,
+        });
       },
 
       addDriver: async (input) => {
+        const res = await postPortalAction<{ driver: DriverAccount }>(
+          'add_driver',
+          input
+        );
+        if (res && res.dbConfigured !== false) {
+          if (!res.ok || !res.driver) {
+            return {
+              ok: false,
+              error: res.error || 'Could not create driver account.',
+            };
+          }
+          set((state) => ({
+            drivers: [res.driver, ...state.drivers],
+          }));
+          return { ok: true, driver: res.driver };
+        }
+
         const cleanUsername = sanitizeInput(input.username).toLowerCase();
         if (
           get().drivers.some(
@@ -270,12 +395,14 @@ export const useAppStore = create<AppState>()(
             d.id === id ? { ...d, active: !d.active } : d
           ),
         }));
+        postPortalAction('toggle_driver_active', { id });
       },
 
       removeDriver: (id) => {
         set((state) => ({
           drivers: state.drivers.filter((d) => d.id !== id),
         }));
+        postPortalAction('remove_driver', { id });
       },
 
       addChild: (childInput) => {
@@ -293,6 +420,17 @@ export const useAppStore = create<AppState>()(
         set((state) => ({
           children: [...state.children, newChild],
         }));
+        postPortalAction<{ child: Child }>('add_child', { ...newChild }).then(
+          (res) => {
+            if (res?.ok && res.child) {
+              set((state) => ({
+                children: state.children.map((c) =>
+                  c.id === newChild.id ? res.child : c
+                ),
+              }));
+            }
+          }
+        );
         return newChild;
       },
 
@@ -302,12 +440,25 @@ export const useAppStore = create<AppState>()(
             c.id === id ? { ...c, ...updates } : c
           ),
         }));
+        const keys = Object.keys(updates);
+        const isBusAssignOnly =
+          keys.length > 0 && keys.every((k) => k === 'busNo' || k === 'busRoute');
+        if (isBusAssignOnly && get().demoRole !== 'parent') {
+          postPortalAction('assign_child_bus', {
+            childId: id,
+            busNo: updates.busNo,
+            busRoute: updates.busRoute,
+          });
+        } else {
+          postPortalAction('update_child', { id, updates });
+        }
       },
 
       deleteChild: (id) => {
         set((state) => ({
           children: state.children.filter((c) => c.id !== id),
         }));
+        postPortalAction('delete_child', { id });
       },
 
       markChildBoardedBus: (childId, locationLabel) => {
@@ -338,6 +489,7 @@ export const useAppStore = create<AppState>()(
           notifications: [notif, ...state.notifications],
           activeToast: notif,
         }));
+        postPortalAction('mark_child_boarded', { childId, locationLabel });
       },
 
       markChildReachedSchool: (childId) => {
@@ -367,6 +519,7 @@ export const useAppStore = create<AppState>()(
           notifications: [notif, ...state.notifications],
           activeToast: notif,
         }));
+        postPortalAction('mark_child_reached_school', { childId });
       },
 
       resetChildJourney: (childId) => {
@@ -377,6 +530,7 @@ export const useAppStore = create<AppState>()(
               : c
           ),
         }));
+        postPortalAction('reset_child_journey', { childId });
       },
 
       addCaregiver: (caregiverInput) => {
@@ -427,6 +581,7 @@ export const useAppStore = create<AppState>()(
           notifications: [adminNotif, parentNotif, ...state.notifications],
           activeToast: parentNotif,
         }));
+        postPortalAction('add_caregiver', { ...newCaregiver });
         return newCaregiver;
       },
 
@@ -436,12 +591,14 @@ export const useAppStore = create<AppState>()(
             cg.id === id ? { ...cg, ...updates } : cg
           ),
         }));
+        postPortalAction('update_caregiver', { id, updates });
       },
 
       removeCaregiver: (id) => {
         set((state) => ({
           caregivers: state.caregivers.filter((cg) => cg.id !== id),
         }));
+        postPortalAction('remove_caregiver', { id });
       },
 
       setCaregiverStatus: (id, status) => {
@@ -480,15 +637,39 @@ export const useAppStore = create<AppState>()(
             : state.notifications,
           activeToast: notif || state.activeToast,
         }));
+        postPortalAction('set_caregiver_status', { id, status });
       },
 
-      createPickupRequest: ({ childId, caregiverId, reason, date, time }) => {
+      createPickupRequest: async ({ childId, caregiverId, reason, date, time }) => {
         const child = get().children.find((c) => c.id === childId);
         const caregiver = get().caregivers.find((c) => c.id === caregiverId);
         if (!child || !caregiver) return null;
 
-        const otp = generateDemoOtp();
         const id = `pr_${nanoid(6)}`;
+        const res = await postPortalAction<{
+          pickupRequest: PickupRequest;
+          notification: NotificationItem;
+        }>('create_pickup_request', {
+          id,
+          childId,
+          caregiverId,
+          reason,
+          date,
+          time,
+        });
+
+        if (res && res.dbConfigured !== false && res.ok && res.pickupRequest) {
+          set((state) => ({
+            pickupRequests: [res.pickupRequest, ...state.pickupRequests],
+            notifications: res.notification
+              ? [res.notification, ...state.notifications]
+              : state.notifications,
+            activeToast: res.notification || state.activeToast,
+          }));
+          return res.pickupRequest;
+        }
+
+        const otp = generateDemoOtp();
         const nowTime = formatNowTime();
         const qrPayload = `MOMSCONNECT|${id.toUpperCase()}|${child.name
           .toUpperCase()
@@ -576,6 +757,7 @@ export const useAppStore = create<AppState>()(
           notifications: [parentNotif, ...state.notifications],
           activeToast: parentNotif,
         }));
+        postPortalAction('verify_pickup_request', { id, staffName });
       },
 
       completePickupHandover: (id, staffName = 'School Admin') => {
@@ -647,6 +829,7 @@ export const useAppStore = create<AppState>()(
           ],
           activeToast: adminPickupNotif,
         }));
+        postPortalAction('complete_pickup_handover', { id, staffName });
       },
 
       markNotificationRead: (id) => {
@@ -655,6 +838,7 @@ export const useAppStore = create<AppState>()(
             n.id === id ? { ...n, read: true } : n
           ),
         }));
+        postPortalAction('mark_notification_read', { id });
       },
 
       markAllNotificationsRead: (role) => {
@@ -665,6 +849,7 @@ export const useAppStore = create<AppState>()(
               : n
           ),
         }));
+        postPortalAction('mark_all_notifications_read', { role });
       },
 
       sendAdminNotification: ({ subject, message, recipientLabel, targetUserId }) => {
@@ -688,11 +873,18 @@ export const useAppStore = create<AppState>()(
           notifications: [notif, ...state.notifications],
           activeToast: notif,
         }));
+        postPortalAction('send_admin_notification', {
+          subject: cleanSubject,
+          message: cleanMessage,
+          recipientLabel,
+          targetUserId: targetUserId || 'all',
+        });
       },
 
       dismissToast: () => set({ activeToast: null }),
 
       resetDemoData: () => {
+        postPortalAction('clear_parent_data');
         set({
           children: [],
           extraSchoolStudents: [],

@@ -71,10 +71,10 @@ export function PickupRequestForm() {
     activePickupRequests[0] ||
     null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!childId || !caregiverId) return;
-    const created = createPickupRequest({
+    const created = await createPickupRequest({
       childId,
       caregiverId,
       reason,

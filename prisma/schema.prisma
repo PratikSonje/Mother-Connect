@@ -1,0 +1,151 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id
+  name      String
+  email     String
+  phone     String   @default("")
+  role      String   @default("parent")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  children   Child[]
+  caregivers Caregiver[]
+}
+
+model Driver {
+  id           String   @id
+  name         String
+  phone        String
+  busNo        String
+  busRoute     String
+  username     String   @unique
+  passwordHash String
+  active       Boolean  @default(true)
+  createdAt    String
+}
+
+model Child {
+  id                   String   @id
+  parentId             String
+  parent               User     @relation(fields: [parentId], references: [id], onDelete: Cascade)
+  name                 String
+  dob                  String
+  gender               String
+  bloodGroup           String
+  school               String
+  grade                String
+  section              String
+  busRoute             String
+  busNo                String
+  transportMode        String
+  status               String   @default("at_home")
+  estimatedTime        String   @default("Awaiting Bus Pickup")
+  emergencyContactName String
+  emergencyContact     String
+  medicalNotes         String?
+  photo                String?
+  pickupLabel          String
+  pickupLat            Float
+  pickupLng            Float
+  schoolLabel          String
+  schoolLat            Float
+  schoolLng            Float
+  createdAt            DateTime @default(now())
+
+  @@index([parentId])
+  @@index([busNo])
+}
+
+model Caregiver {
+  id            String   @id
+  parentId      String
+  parent        User     @relation(fields: [parentId], references: [id], onDelete: Cascade)
+  parentName    String
+  name          String
+  relationship  String
+  phone         String
+  email         String?
+  idProofType   String
+  idProofNumber String
+  photo         String?
+  authType      String
+  scheduleNote  String?
+  notes         String?
+  status        String   @default("pending")
+  addedOn       String
+  createdAt     DateTime @default(now())
+
+  @@index([parentId])
+}
+
+model PickupRequest {
+  id             String   @id
+  parentId       String
+  parentName     String
+  childId        String
+  childName      String
+  caregiverId    String
+  caregiverName  String
+  caregiverPhone String?
+  reason         String?
+  date           String
+  time           String
+  otp            String
+  qrPayload      String
+  status         String   @default("school_notified")
+  createdAt      String
+  verifiedBy     String?
+  handoverTime   String?
+
+  @@index([parentId])
+  @@index([otp])
+}
+
+model HandoverRecord {
+  id           String   @id
+  date         String
+  childName    String
+  collectedBy  String
+  relationship String
+  verifiedBy   String
+  time         String
+  status       String   @default("Completed")
+  createdAt    DateTime @default(now())
+}
+
+model Notification {
+  id            String  @id
+  userId        String
+  recipientRole String
+  type          String
+  category      String
+  title         String
+  description   String?
+  timestamp     String
+  displayTime   String
+  read          Boolean @default(false)
+  link          String?
+
+  @@index([userId])
+  @@index([recipientRole])
+}
+
+model BusTelemetry {
+  busNo       String @id
+  driverName  String
+  driverPhone String
+  lat         Float
+  lng         Float
+  speedKmh    Int    @default(0)
+  phase       String @default("to_pickup")
+  source      String @default("driver_road_broadcast")
+  updatedAt   String
+}

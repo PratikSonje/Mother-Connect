@@ -1,4 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isDatabaseConfigured, prisma } from '@/lib/prisma';
+import {
+  getAdminSession,
+  getAuthenticatedParent,
+  getDriverSession,
+} from '@/lib/server-auth';
 import type { BusTelemetry } from '@/types';
 
 declare global {
@@ -18,6 +24,45 @@ function cleanStr(val: unknown, maxLen = 64): string {
   return val.replace(/[<>]/g, '').trim().slice(0, maxLen);
 }
 
+function normalizeBus(val: string): string {
+  return val.replace(/[\s-]+/g, '').trim().toLowerCase();
+}
+
+async function isAuthorizedForBus(busNo: string, requireWrite: boolean) {
+  const drv = await getDriverSession();
+  if (drv) {
+    if (normalizeBus(drv.busNo) === normalizeBus(busNo)) {
+      return { ok: true as const };
+    }
+    return { ok: false as const, status: 403 };
+  }
+
+  const admin = await getAdminSession();
+  if (admin) {
+    return { ok: true as const };
+  }
+
+  const parent = await getAuthenticatedParent();
+  if (!parent) {
+    return { ok: false as const, status: 401 };
+  }
+
+  if (isDatabaseConfigured()) {
+    const parentChildren = await prisma.child.findMany({
+      where: { parentId: parent.id },
+      select: { busNo: true },
+    });
+    const ownsBus = parentChildren.some(
+      (c) => normalizeBus(c.busNo) === normalizeBus(busNo)
+    );
+    if (!ownsBus && parentChildren.length > 0 && requireWrite) {
+      return { ok: false as const, status: 403 };
+    }
+  }
+
+  return { ok: true as const };
+}
+
 export async function GET(req: NextRequest) {
   const busNo = cleanStr(req.nextUrl.searchParams.get('busNo'), 32);
   if (!busNo) {
@@ -25,6 +70,41 @@ export async function GET(req: NextRequest) {
       { error: 'busNo query parameter is required.' },
       { status: 400 }
     );
+  }
+
+  const authCheck = await isAuthorizedForBus(busNo, false);
+  if (!authCheck.ok) {
+    return NextResponse.json(
+      { error: 'Unauthorized' },
+      { status: authCheck.status }
+    );
+  }
+
+  if (isDatabaseConfigured()) {
+    try {
+      const row = await prisma.busTelemetry.findFirst({
+        where: {
+          busNo: { equals: busNo, mode: 'insensitive' },
+        },
+      });
+      if (row) {
+        return NextResponse.json({
+          telemetry: {
+            busNo: row.busNo,
+            driverName: row.driverName,
+            driverPhone: row.driverPhone,
+            lat: row.lat,
+            lng: row.lng,
+            speedKmh: row.speedKmh,
+            phase: row.phase as BusTelemetry['phase'],
+            source: row.source as BusTelemetry['source'],
+            updatedAt: row.updatedAt,
+          },
+        });
+      }
+    } catch {
+      // fallback to memory store if DB not migrated yet
+    }
   }
 
   const store = getTelemetryStore();
@@ -56,6 +136,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const authCheck = await isAuthorizedForBus(busNo, true);
+    if (!authCheck.ok) {
+      return NextResponse.json(
+        { error: 'Unauthorized' },
+        { status: authCheck.status }
+      );
+    }
+
     const speed =
       typeof body.speedKmh === 'number' &&
       Number.isFinite(body.speedKmh) &&
@@ -75,28 +163,58 @@ export async function POST(req: NextRequest) {
         ? body.phase
         : 'to_pickup';
 
-    const store = getTelemetryStore();
+    const driverName = cleanStr(body.driverName, 60) || 'Bus Driver';
+    const driverPhone = cleanStr(body.driverPhone, 24);
+    const source =
+      body.source === 'device_gps' ? 'device_gps' : 'driver_road_broadcast';
+    const updatedAt = new Date().toISOString();
+
     const record: BusTelemetry = {
       busNo,
-      childId: cleanStr(body.childId, 32) || undefined,
-      driverName: cleanStr(body.driverName, 64) || 'Bus Driver',
-      driverPhone: cleanStr(body.driverPhone, 24) || '—',
+      driverName,
+      driverPhone,
       lat,
       lng,
       speedKmh: speed,
-      heading:
-        typeof body.heading === 'number' && Number.isFinite(body.heading)
-          ? body.heading
-          : 0,
-      phase,
-      source:
-        body.source === 'driver_road_broadcast'
-          ? 'driver_road_broadcast'
-          : 'device_gps',
-      updatedAt: new Date().toISOString(),
+      phase: phase as BusTelemetry['phase'],
+      source,
+      updatedAt,
     };
 
+    const store = getTelemetryStore();
     store[busNo] = record;
+
+    if (isDatabaseConfigured()) {
+      try {
+        await prisma.busTelemetry.upsert({
+          where: { busNo },
+          create: {
+            busNo,
+            driverName,
+            driverPhone,
+            lat,
+            lng,
+            speedKmh: speed,
+            phase,
+            source,
+            updatedAt,
+          },
+          update: {
+            driverName,
+            driverPhone,
+            lat,
+            lng,
+            speedKmh: speed,
+            phase,
+            source,
+            updatedAt,
+          },
+        });
+      } catch {
+        // ignore if table not pushed yet
+      }
+    }
+
     return NextResponse.json({ ok: true, telemetry: record });
   } catch {
     return NextResponse.json(
@@ -104,13 +222,4 @@ export async function POST(req: NextRequest) {
       { status: 400 }
     );
   }
-}
-
-export async function DELETE(req: NextRequest) {
-  const busNo = cleanStr(req.nextUrl.searchParams.get('busNo'), 32);
-  const store = getTelemetryStore();
-  if (busNo && store[busNo]) {
-    delete store[busNo];
-  }
-  return NextResponse.json({ ok: true });
 }

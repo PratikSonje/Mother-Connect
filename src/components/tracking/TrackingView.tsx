@@ -37,6 +37,7 @@ export function TrackingView() {
     currentUser,
     children: allChildren,
     drivers,
+    hydrateFromServer,
     markChildBoardedBus,
     markChildReachedSchool,
     resetChildJourney,
@@ -67,6 +68,7 @@ export function TrackingView() {
   const dispatchTimerRef = React.useRef<ReturnType<typeof setInterval> | null>(
     null
   );
+  const lastPhaseRef = React.useRef<string | null>(null);
 
   // Build real OSRM multi-stop road route connecting all children's pickup points -> school
   React.useEffect(() => {
@@ -155,6 +157,10 @@ export function TrackingView() {
         if (res.ok) {
           const data = await res.json();
           if (!cancelled && data.telemetry) {
+            if (lastPhaseRef.current !== data.telemetry.phase) {
+              lastPhaseRef.current = data.telemetry.phase;
+              hydrateFromServer('parent');
+            }
             setLiveTelemetry(data.telemetry);
           }
         }
@@ -171,7 +177,7 @@ export function TrackingView() {
       clearInterval(interval);
       bc?.close();
     };
-  }, [primaryBusNo, children.length]);
+  }, [primaryBusNo, children.length, hydrateFromServer]);
 
   React.useEffect(() => {
     return () => {

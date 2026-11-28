@@ -14,7 +14,7 @@ export function ClerkRoleCheck({
   children: React.ReactNode;
 }) {
   const { isLoaded, isSignedIn, user } = useUser();
-  const { demoAuthenticated, demoRole, logoutDemo, syncClerkUser } =
+  const { demoAuthenticated, demoRole, logoutDemo, syncClerkUser, hydrateFromServer } =
     useAppStore();
 
   React.useEffect(() => {
@@ -32,8 +32,9 @@ export function ClerkRoleCheck({
         phone,
         role: clerkRole,
       });
+      hydrateFromServer(clerkRole === 'school_admin' ? 'admin' : 'parent');
     }
-  }, [isLoaded, isSignedIn, user, syncClerkUser]);
+  }, [isLoaded, isSignedIn, user, syncClerkUser, hydrateFromServer]);
 
   // Driver portal strictly uses school-admin-created username/password session
   if (allowedRole === 'driver') {

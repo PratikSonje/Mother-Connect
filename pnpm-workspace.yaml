@@ -1,2 +1,6 @@
-onlyBuiltDependencies:
-  - '@clerk/shared'
+allowBuilds:
+  '@clerk/shared': true
+  '@prisma/client': true
+  '@prisma/engines': true
+  prisma: true
+  esbuild: true

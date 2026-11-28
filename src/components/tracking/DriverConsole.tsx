@@ -60,6 +60,7 @@ export function DriverConsole() {
     markChildBoardedBus,
     markChildReachedSchool,
     resetChildJourney,
+    hydrateFromServer,
     logoutDemo,
   } = useAppStore();
 
@@ -69,14 +70,30 @@ export function DriverConsole() {
   const driverPhone = loggedInDriver?.phone || '—';
 
   React.useEffect(() => {
+    hydrateFromServer('driver');
     const onStorage = (e: StorageEvent) => {
       if (e.key === 'moms-connect-prototype-store-v4') {
         useAppStore.persist.rehydrate();
       }
     };
+    const onFocus = () => {
+      if (document.visibilityState === 'visible') {
+        hydrateFromServer('driver');
+      }
+    };
     window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, []);
+    window.addEventListener('focus', onFocus);
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        hydrateFromServer('driver');
+      }
+    }, 15000);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('focus', onFocus);
+      clearInterval(interval);
+    };
+  }, [hydrateFromServer]);
 
   const assignedChildren = React.useMemo(() => {
     return children.filter((c) => doesChildMatchDriver(c, busNo, busRoute));

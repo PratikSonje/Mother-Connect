@@ -25,6 +25,7 @@ export function AppShell({ mode, topTitle, children }: AppShellProps) {
     currentUser,
     updateProfile,
     resetDemoData,
+    hydrateFromServer,
     activeToast,
     dismissToast,
   } = useAppStore();
@@ -36,6 +37,30 @@ export function AppShell({ mode, topTitle, children }: AppShellProps) {
     setProfileName(currentUser.name);
     setProfilePhone(currentUser.phone);
   }, [currentUser.name, currentUser.phone]);
+
+  React.useEffect(() => {
+    const portalMode = mode === 'admin' ? 'admin' : 'parent';
+    hydrateFromServer(portalMode);
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        hydrateFromServer(portalMode);
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        hydrateFromServer(portalMode);
+      }
+    }, 15000);
+
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      clearInterval(interval);
+    };
+  }, [mode, hydrateFromServer]);
 
   React.useEffect(() => {
     const onStorage = (e: StorageEvent) => {

@@ -30,6 +30,7 @@ import { getInitials } from '@/lib/utils';
 type AdminTab =
   | 'otp_verify'
   | 'alerts'
+  | 'parents'
   | 'students'
   | 'drivers'
   | 'caregivers'
@@ -38,6 +39,7 @@ type AdminTab =
 
 export default function SchoolAdminPage() {
   const {
+    adminParents,
     children,
     extraSchoolStudents,
     drivers,
@@ -63,6 +65,7 @@ export default function SchoolAdminPage() {
     const validTabs: AdminTab[] = [
       'otp_verify',
       'alerts',
+      'parents',
       'students',
       'drivers',
       'caregivers',
@@ -345,6 +348,7 @@ export default function SchoolAdminPage() {
         {[
           { key: 'otp_verify', label: `OTP Gate Verify (${activePickupsCount})` },
           { key: 'alerts', label: `Admin Alerts (${unreadAdminAlerts})` },
+          { key: 'parents', label: `Parents (${adminParents.length})` },
           { key: 'students', label: `Students (${allStudents.length})` },
           { key: 'drivers', label: `Drivers & Logins (${drivers.length})` },
           { key: 'caregivers', label: `Caregiver Approvals (${pendingCaregiversCount})` },
@@ -650,6 +654,60 @@ export default function SchoolAdminPage() {
                 </div>
               ))
             )}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* TAB: Registered Parents */}
+      {activeTab === 'parents' && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Registered Parents &amp; Guardians</CardTitle>
+            <p className="text-xs text-[#6B7280]">
+              Automatically synced when parents sign into MOM&rsquo;S CONNECT.
+            </p>
+          </CardHeader>
+          <CardContent>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs sm:text-sm">
+                <thead>
+                  <tr className="border-b border-[#F3D9E5] text-[#6B7280]">
+                    <th className="py-2.5 pr-4 font-semibold">Parent Name</th>
+                    <th className="py-2.5 pr-4 font-semibold">Email</th>
+                    <th className="py-2.5 pr-4 font-semibold">Phone</th>
+                    <th className="py-2.5 pr-4 font-semibold">Registered Children</th>
+                    <th className="py-2.5 font-semibold">Account Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {adminParents.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-8 text-center text-xs text-[#6B7280]">
+                        No parent accounts recorded in the database yet. Parents appear here automatically as soon as they sign in.
+                      </td>
+                    </tr>
+                  ) : (
+                    adminParents.map((p) => (
+                      <tr key={p.id} className="hover:bg-[#FFF7FA]">
+                        <td className="py-3 pr-4 font-semibold text-[#2D2D2D]">
+                          {p.parentName}
+                        </td>
+                        <td className="py-3 pr-4 text-[#6B7280]">{p.email}</td>
+                        <td className="py-3 pr-4 text-[#6B7280]">{p.phone}</td>
+                        <td className="py-3 pr-4">
+                          {p.childrenNames.length > 0
+                            ? p.childrenNames.join(', ')
+                            : 'No child added yet'}
+                        </td>
+                        <td className="py-3">
+                          <Badge variant="success">{p.status}</Badge>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </CardContent>
         </Card>
       )}

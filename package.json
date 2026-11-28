@@ -5,13 +5,15 @@
   "description": "MOM'S CONNECT - Smart Child Safety & Daily Assistance Platform for Mothers",
   "scripts": {
     "dev": "next dev --turbopack",
-    "build": "next build",
+    "build": "node ./scripts/build-with-prisma.mjs",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "postinstall": "prisma generate"
   },
   "dependencies": {
     "@clerk/nextjs": "^7.10.10",
     "@hookform/resolvers": "^3.9.1",
+    "@prisma/client": "^6.19.3",
     "clsx": "^2.1.1",
     "date-fns": "^4.1.0",
     "leaflet": "^1.9.4",
@@ -36,6 +38,7 @@
     "eslint": "^8.57.1",
     "eslint-config-next": "^15.3.4",
     "postcss": "^8.4.49",
+    "prisma": "6.19.3",
     "tailwindcss": "^3.4.17",
     "typescript": "6.0.3"
   }
