@@ -114,9 +114,9 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const existingUser = await prisma.user.findUnique({
-      where: { id: parent.id },
-    });
+    const existingUser = parent.hasRealName
+      ? null
+      : await prisma.user.findUnique({ where: { id: parent.id } });
 
     const userRecord = await prisma.user.upsert({
       where: { id: parent.id },

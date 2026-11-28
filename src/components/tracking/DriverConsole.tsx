@@ -87,7 +87,7 @@ export function DriverConsole() {
       if (document.visibilityState === 'visible') {
         hydrateFromServer('driver');
       }
-    }, 15000);
+    }, 30000);
     return () => {
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('focus', onFocus);

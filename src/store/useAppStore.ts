@@ -56,6 +56,9 @@ async function postPortalAction<T = Record<string, unknown>>(
   }
 }
 
+const hydrateInFlight: Record<string, Promise<void> | null> = {};
+const lastHydrateAt: Record<string, number> = {};
+
 interface AppState {
   demoAuthenticated: boolean;
   demoRole: UserRole;
@@ -168,48 +171,64 @@ export const useAppStore = create<AppState>()(
       activeToast: null,
 
       hydrateFromServer: async (portal) => {
-        try {
-          const res = await fetch(`/api/portal?portal=${portal}`, {
-            cache: 'no-store',
-          });
-          if (res.status === 401 && (portal === 'admin' || portal === 'driver')) {
-            if (get().demoAuthenticated) {
-              get().logoutDemo();
-            }
-            return;
-          }
-          if (!res.ok) return;
-          const data = await res.json();
-          if (!data?.dbConfigured) return;
-
-          if (portal === 'admin') {
-            set({
-              adminParents: data.adminParents || [],
-              children: data.children || [],
-              caregivers: data.caregivers || [],
-              drivers: data.drivers || [],
-              pickupRequests: data.pickupRequests || [],
-              handoverRecords: data.handoverRecords || [],
-              notifications: data.notifications || [],
-            });
-          } else if (portal === 'driver') {
-            set({
-              loggedInDriver: data.loggedInDriver || get().loggedInDriver,
-              children: data.children || [],
-            });
-          } else {
-            set((state) => ({
-              currentUser: data.currentUser || state.currentUser,
-              children: data.children || [],
-              caregivers: data.caregivers || [],
-              pickupRequests: data.pickupRequests || [],
-              notifications: data.notifications || [],
-              drivers: data.drivers || state.drivers,
-            }));
-          }
-        } catch {
-          // Keep existing local state if network fails
+        const now = Date.now();
+        if (hydrateInFlight[portal]) {
+          return hydrateInFlight[portal] as Promise<void>;
         }
+        if (lastHydrateAt[portal] && now - lastHydrateAt[portal] < 2500) {
+          return;
+        }
+
+        const run = (async () => {
+          try {
+            const res = await fetch(`/api/portal?portal=${portal}`, {
+              cache: 'no-store',
+            });
+            if (res.status === 401 && (portal === 'admin' || portal === 'driver')) {
+              if (get().demoAuthenticated) {
+                get().logoutDemo();
+              }
+              return;
+            }
+            if (!res.ok) return;
+            const data = await res.json();
+            if (!data?.dbConfigured) return;
+
+            lastHydrateAt[portal] = Date.now();
+            if (portal === 'admin') {
+              set({
+                adminParents: data.adminParents || [],
+                children: data.children || [],
+                caregivers: data.caregivers || [],
+                drivers: data.drivers || [],
+                pickupRequests: data.pickupRequests || [],
+                handoverRecords: data.handoverRecords || [],
+                notifications: data.notifications || [],
+              });
+            } else if (portal === 'driver') {
+              set({
+                loggedInDriver: data.loggedInDriver || get().loggedInDriver,
+                children: data.children || [],
+              });
+            } else {
+              set((state) => ({
+                currentUser: data.currentUser || state.currentUser,
+                children: data.children || [],
+                caregivers: data.caregivers || [],
+                pickupRequests: data.pickupRequests || [],
+                notifications: data.notifications || [],
+                drivers: data.drivers || state.drivers,
+              }));
+            }
+          } catch {
+            // Keep existing local state if network fails
+          } finally {
+            hydrateInFlight[portal] = null;
+          }
+        })();
+
+        hydrateInFlight[portal] = run;
+        return run;
       },
 
       syncClerkUser: (clerkInfo) => {

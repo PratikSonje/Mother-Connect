@@ -53,7 +53,7 @@ export function AppShell({ mode, topTitle, children }: AppShellProps) {
       if (document.visibilityState === 'visible') {
         hydrateFromServer(portalMode);
       }
-    }, 15000);
+    }, 30000);
 
     return () => {
       window.removeEventListener('focus', onFocusOrVisible);

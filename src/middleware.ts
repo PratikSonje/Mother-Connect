@@ -12,9 +12,17 @@ export default function middleware(req: NextRequest, event: NextFetchEvent) {
 
 export const config = {
   matcher: [
-    // Skip Next.js internals and all static files, unless found in search params
-    '/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)',
-    // Always run for API routes
-    '/(api|trpc)(.*)',
+    '/dashboard(.*)',
+    '/children(.*)',
+    '/caregivers(.*)',
+    '/emergency-pickup(.*)',
+    '/tracking(.*)',
+    '/notifications(.*)',
+    '/school-admin(.*)',
+    '/sign-in(.*)',
+    '/sign-up(.*)',
+    '/api/portal(.*)',
+    '/api/admin-auth(.*)',
+    '/api/bus-tracking(.*)',
   ],
 };
