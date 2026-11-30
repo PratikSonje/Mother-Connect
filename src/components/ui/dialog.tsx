@@ -39,7 +39,7 @@ export function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-labelledby="modal-title"
@@ -47,16 +47,16 @@ export function Modal({
     >
       <div
         className={cn(
-          'relative w-full max-h-[90vh] overflow-y-auto rounded-2xl bg-white shadow-2xl border border-[#F3D9E5]',
+          'relative w-full max-h-[90dvh] overflow-y-auto rounded-2xl bg-white shadow-2xl border border-[#F3D9E5]',
           maxWidthClass
         )}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="sticky top-0 z-10 flex items-start justify-between border-b border-gray-100 bg-white px-6 py-4">
-          <div>
+        <div className="sticky top-0 z-10 flex items-start justify-between gap-2 border-b border-gray-100 bg-white px-4 py-3.5 sm:px-6 sm:py-4">
+          <div className="min-w-0">
             <h2
               id="modal-title"
-              className="font-heading text-lg font-semibold text-[#8B1A4A]"
+              className="font-heading text-base sm:text-lg font-semibold text-[#8B1A4A]"
             >
               {title}
             </h2>
@@ -68,12 +68,12 @@ export function Modal({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="rounded-lg p-1.5 text-gray-400 hover:bg-[#FFF0F5] hover:text-[#8B1A4A] transition-colors"
+            className="shrink-0 rounded-lg p-1.5 text-gray-400 hover:bg-[#FFF0F5] hover:text-[#8B1A4A] transition-colors"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
-        <div className="p-6">{children}</div>
+        <div className="p-4 sm:p-6">{children}</div>
       </div>
     </div>
   );

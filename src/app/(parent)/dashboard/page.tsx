@@ -217,9 +217,11 @@ export default function DashboardPage() {
                       }}
                       className="min-w-0 flex-1 text-left"
                     >
-                      <p className="text-sm font-medium text-[#2D2D2D]">{item.title}</p>
+                      <p className="text-sm font-medium text-[#2D2D2D] break-words">
+                        {item.title}
+                      </p>
                       {item.description && (
-                        <p className="mt-0.5 text-xs text-[#6B7280] line-clamp-2">
+                        <p className="mt-0.5 text-xs text-[#6B7280] line-clamp-2 break-words">
                           {item.description}
                         </p>
                       )}

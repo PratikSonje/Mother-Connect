@@ -1393,20 +1393,20 @@ export default function SchoolAdminPage() {
       {/* TAB 7: Broadcast Notification */}
       {activeTab === 'notify' && (
         <div className="grid gap-6 lg:grid-cols-12">
-          <Card className="lg:col-span-6">
+          <Card className="lg:col-span-6 min-w-0">
             <CardHeader>
               <CardTitle>Broadcast School Notification to Parents</CardTitle>
             </CardHeader>
             <CardContent>
               <form onSubmit={handleSendNotif} className="space-y-4">
-                <div>
+                <div className="min-w-0">
                   <label className="mb-1 block text-xs font-semibold text-[#2D2D2D]">
                     Select Recipients
                   </label>
                   <select
                     value={recipientGroup}
                     onChange={(e) => setRecipientGroup(e.target.value)}
-                    className="h-10 w-full rounded-xl border border-gray-200 bg-white px-3 text-sm focus:border-[#E91E7B] focus:outline-none"
+                    className="h-10 w-full max-w-full truncate rounded-xl border border-gray-200 bg-white px-3 text-xs sm:text-sm focus:border-[#E91E7B] focus:outline-none"
                   >
                     <option value="all">
                       {allStudents.length > 0
@@ -1493,7 +1493,7 @@ export default function SchoolAdminPage() {
             </CardContent>
           </Card>
 
-          <Card className="lg:col-span-6">
+          <Card className="lg:col-span-6 min-w-0">
             <CardHeader>
               <CardTitle>Sent School Announcements ({sentAnnouncements.length})</CardTitle>
               <p className="text-xs text-[#6B7280]">

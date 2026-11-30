@@ -19,7 +19,7 @@ export function MobileNav() {
     (n) =>
       !n.read &&
       (n.recipientRole === 'parent' || n.recipientRole === 'both') &&
-      n.userId === currentUser.id
+      (n.userId === currentUser.id || n.userId === 'all' || !n.userId)
   ).length;
 
   const items = [

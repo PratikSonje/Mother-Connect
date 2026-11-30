@@ -226,13 +226,13 @@ export default function NotificationsPage() {
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-sm font-semibold text-[#2D2D2D]">
+                        <p className="text-sm font-semibold text-[#2D2D2D] break-words">
                           {item.title}
                         </p>
                         {!item.read && <Badge variant="pink">Unread</Badge>}
                       </div>
                       {item.description && (
-                        <p className="mt-0.5 text-xs text-[#6B7280] line-clamp-2">
+                        <p className="mt-0.5 text-xs text-[#6B7280] line-clamp-2 break-words">
                           {item.description}
                         </p>
                       )}
@@ -242,7 +242,7 @@ export default function NotificationsPage() {
                     </div>
                   </button>
 
-                  <div className="flex flex-wrap items-center gap-1.5 self-end sm:self-center shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto justify-end sm:self-center shrink-0">
                     <Button
                       variant="outline"
                       size="sm"

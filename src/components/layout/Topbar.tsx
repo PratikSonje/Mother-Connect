@@ -129,7 +129,7 @@ export function Topbar({ mode, onOpenMenu, title }: TopbarProps) {
             <div
               role="dialog"
               aria-label="Notifications and events"
-              className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl border border-[#F5D0E0] bg-white shadow-2xl z-50 overflow-hidden"
+              className="fixed inset-x-3 top-[4.25rem] sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-96 rounded-2xl border border-[#F5D0E0] bg-white shadow-2xl z-50 overflow-hidden"
             >
               <div className="flex items-center justify-between border-b border-[#F5D0E0]/70 bg-[#FFF7FA] px-4 py-3">
                 <div>

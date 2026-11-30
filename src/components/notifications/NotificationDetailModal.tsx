@@ -138,7 +138,7 @@ export function NotificationDetailModal({
               </Badge>
               <Badge variant="info">{meta.typeLabel}</Badge>
             </div>
-            <h3 className="font-heading text-base font-bold text-[#2D2D2D] leading-snug">
+            <h3 className="font-heading text-sm sm:text-base font-bold text-[#2D2D2D] leading-snug break-words">
               {notification.title}
             </h3>
           </div>
@@ -146,11 +146,11 @@ export function NotificationDetailModal({
 
         {/* Full Message */}
         {notification.description && (
-          <div className="rounded-2xl border border-gray-100 bg-white p-4">
+          <div className="rounded-2xl border border-gray-100 bg-white p-3.5 sm:p-4">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6B7280] mb-1">
               Full Message
             </p>
-            <p className="text-sm text-[#2D2D2D] leading-relaxed whitespace-pre-wrap">
+            <p className="text-xs sm:text-sm text-[#2D2D2D] leading-relaxed whitespace-pre-wrap break-words">
               {notification.description}
             </p>
           </div>
@@ -226,11 +226,13 @@ export function NotificationDetailModal({
           )}
 
           {info?.locationLabel && (
-            <div className="flex items-start gap-2 sm:col-span-2">
+            <div className="flex items-start gap-2 sm:col-span-2 min-w-0">
               <MapPin className="h-4 w-4 text-[#E91E7B] shrink-0 mt-0.5" />
-              <div>
+              <div className="min-w-0">
                 <p className="font-semibold text-[#6B7280]">Pickup / Event Location</p>
-                <p className="font-medium text-[#2D2D2D]">{info.locationLabel}</p>
+                <p className="font-medium text-[#2D2D2D] break-words">
+                  {info.locationLabel}
+                </p>
               </div>
             </div>
           )}
