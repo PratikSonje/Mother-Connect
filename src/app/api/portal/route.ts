@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { clerkClient } from '@clerk/nextjs/server';
 import { nanoid } from 'nanoid';
+import { isClerkConfigured } from '@/lib/clerk-config';
 import { isDatabaseConfigured, prisma } from '@/lib/prisma';
 import {
+  formatDateTimeStamp,
   formatNowTime,
+  formatTodayDate,
   mapAdminParentSummary,
   mapCaregiver,
   mapChild,
@@ -17,7 +21,11 @@ import {
   getDriverSession,
   hashDriverPasswordServer,
 } from '@/lib/server-auth';
-import { generateDemoOtp, sanitizeInput } from '@/lib/utils';
+import {
+  generateDemoOtp,
+  resolveValidTimeZone,
+  sanitizeInput,
+} from '@/lib/utils';
 
 function sanitizeImageDataUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
@@ -29,6 +37,50 @@ function sanitizeImageDataUrl(raw: unknown): string | null {
   }
   if (trimmed.length > 550_000) return null;
   return trimmed;
+}
+
+async function cleanupDeletedClerkUsers(): Promise<number> {
+  if (!isClerkConfigured() || !process.env.CLERK_SECRET_KEY) {
+    return 0;
+  }
+
+  try {
+    const dbParents = await prisma.user.findMany({
+      where: { role: 'parent' },
+      select: { id: true },
+    });
+
+    const clerkIds = dbParents
+      .map((u) => u.id)
+      .filter((id) => id.startsWith('user_'));
+    if (clerkIds.length === 0) return 0;
+
+    const client = await clerkClient();
+    const existingIds = new Set<string>();
+
+    for (let i = 0; i < clerkIds.length; i += 100) {
+      const chunk = clerkIds.slice(i, i + 100);
+      const list = await client.users.getUserList({
+        userId: chunk,
+        limit: chunk.length,
+      });
+      list.data.forEach((u) => existingIds.add(u.id));
+    }
+
+    const deletedIds = clerkIds.filter((id) => !existingIds.has(id));
+    if (deletedIds.length === 0) return 0;
+
+    await prisma.$transaction([
+      prisma.pickupRequest.deleteMany({ where: { parentId: { in: deletedIds } } }),
+      prisma.notification.deleteMany({ where: { userId: { in: deletedIds } } }),
+      prisma.user.deleteMany({ where: { id: { in: deletedIds } } }),
+    ]);
+
+    return deletedIds.length;
+  } catch {
+    // Skip auto-cleanup if Clerk lookup fails transiently
+    return 0;
+  }
 }
 
 export async function GET(req: NextRequest) {
@@ -45,21 +97,32 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
 
+      const autoCleanedCount = await cleanupDeletedClerkUsers();
+
       const [
         users,
         childrenRows,
+        deletedChildrenRows,
         caregiverRows,
         driverRows,
         pickupRows,
         handoverRows,
         notifRows,
+        sentNoticeRows,
       ] = await Promise.all([
         prisma.user.findMany({
           where: { role: 'parent' },
           include: { children: true },
           orderBy: { updatedAt: 'desc' },
         }),
-        prisma.child.findMany({ orderBy: { createdAt: 'asc' } }),
+        prisma.child.findMany({
+          where: { deletedAt: null },
+          orderBy: { createdAt: 'asc' },
+        }),
+        prisma.child.findMany({
+          where: { NOT: { deletedAt: null } },
+          orderBy: { deletedAt: 'desc' },
+        }),
         prisma.caregiver.findMany({ orderBy: { createdAt: 'desc' } }),
         prisma.driver.findMany({ orderBy: { createdAt: 'desc' } }),
         prisma.pickupRequest.findMany({ orderBy: { createdAt: 'desc' } }),
@@ -69,17 +132,41 @@ export async function GET(req: NextRequest) {
           orderBy: { timestamp: 'desc' },
           take: 60,
         }),
+        prisma.notification.findMany({
+          where: {
+            recipientRole: 'parent',
+            type: 'school_notice',
+            category: 'school',
+          },
+          orderBy: { timestamp: 'desc' },
+          take: 120,
+        }),
       ]);
+
+      // Deduplicate fanned-out announcements by title + description + timestamp
+      const seenSent = new Set<string>();
+      const sentAnnouncements = sentNoticeRows
+        .filter((n) => {
+          const key = `${n.title}|${n.description || ''}|${n.timestamp}`;
+          if (seenSent.has(key)) return false;
+          seenSent.add(key);
+          return true;
+        })
+        .slice(0, 30)
+        .map(mapNotification);
 
       return NextResponse.json({
         dbConfigured: true,
+        autoCleanedCount,
         adminParents: users.map(mapAdminParentSummary),
         children: childrenRows.map(mapChild),
+        deletedChildren: deletedChildrenRows.map(mapChild),
         caregivers: caregiverRows.map(mapCaregiver),
         drivers: driverRows.map(mapDriverSafe),
         pickupRequests: pickupRows.map(mapPickupRequest),
         handoverRecords: handoverRows.map(mapHandoverRecord),
         notifications: notifRows.map(mapNotification),
+        sentAnnouncements,
       });
     }
 
@@ -91,7 +178,10 @@ export async function GET(req: NextRequest) {
 
       const [driverRow, childrenRows] = await Promise.all([
         prisma.driver.findUnique({ where: { id: drvSession.driverId } }),
-        prisma.child.findMany({ orderBy: { createdAt: 'asc' } }),
+        prisma.child.findMany({
+          where: { deletedAt: null },
+          orderBy: { createdAt: 'asc' },
+        }),
       ]);
 
       if (!driverRow || !driverRow.active) {
@@ -142,7 +232,7 @@ export async function GET(req: NextRequest) {
     const [childrenRows, caregiverRows, pickupRows, notifRows, driverRows] =
       await Promise.all([
         prisma.child.findMany({
-          where: { parentId: parent.id },
+          where: { parentId: parent.id, deletedAt: null },
           orderBy: { createdAt: 'asc' },
         }),
         prisma.caregiver.findMany({
@@ -200,8 +290,10 @@ export async function POST(req: NextRequest) {
     const body = (await req.json()) as {
       action: string;
       payload?: Record<string, unknown>;
+      timeZone?: string;
     };
-    const { action, payload = {} } = body;
+    const { action, payload = {}, timeZone } = body;
+    const tz = resolveValidTimeZone(timeZone);
 
     // ─── ADMIN ACTIONS ────────────────────────────────────────────────────────
     if (
@@ -213,6 +305,9 @@ export async function POST(req: NextRequest) {
         'verify_pickup_request',
         'complete_pickup_handover',
         'send_admin_notification',
+        'admin_delete_student',
+        'restore_student',
+        'purge_deleted_students',
       ].includes(action)
     ) {
       const admin = await getAdminSession();
@@ -248,7 +343,7 @@ export async function POST(req: NextRequest) {
             username: cleanUsername,
             passwordHash: hashDriverPasswordServer(rawPassword),
             active: true,
-            createdAt: new Date().toISOString().split('T')[0],
+            createdAt: formatTodayDate(tz),
           },
         });
         return NextResponse.json({ ok: true, driver: mapDriverSafe(created) });
@@ -277,7 +372,7 @@ export async function POST(req: NextRequest) {
           where: { id: String(payload.id) },
           data: { status },
         });
-        const nowTime = formatNowTime();
+        const nowTime = formatNowTime(tz);
         const notif = await prisma.notification.create({
           data: {
             id: `notif_${nanoid(6)}`,
@@ -314,7 +409,7 @@ export async function POST(req: NextRequest) {
           where: { id: String(payload.id) },
           data: { status: 'verified', verifiedBy: staffName },
         });
-        const nowTime = formatNowTime();
+        const nowTime = formatNowTime(tz);
         await prisma.notification.create({
           data: {
             id: `notif_${nanoid(6)}`,
@@ -344,7 +439,7 @@ export async function POST(req: NextRequest) {
         const caregiver = await prisma.caregiver.findUnique({
           where: { id: existing.caregiverId },
         });
-        const nowTime = formatNowTime();
+        const nowTime = formatNowTime(tz);
 
         const [updatedReq, handoverRow, adminNotif] = await prisma.$transaction([
           prisma.pickupRequest.update({
@@ -417,27 +512,196 @@ export async function POST(req: NextRequest) {
       if (action === 'send_admin_notification') {
         const cleanSubject = sanitizeInput(String(payload.subject || ''));
         const cleanMessage = sanitizeInput(String(payload.message || ''));
-        const recipientLabel = sanitizeInput(
-          String(payload.recipientLabel || 'All Parents')
+        if (!cleanSubject || !cleanMessage) {
+          return NextResponse.json(
+            { ok: false, error: 'Subject and message are required.' },
+            { status: 400 }
+          );
+        }
+
+        const targetType = String(payload.targetType || 'all');
+        const childId = payload.childId ? String(payload.childId) : '';
+        const routeName = payload.routeName ? sanitizeInput(String(payload.routeName)) : '';
+        let recipientLabel = sanitizeInput(
+          String(payload.recipientLabel || 'All Registered Parents')
         );
-        const targetUserId = String(payload.targetUserId || 'all');
-        const nowTime = formatNowTime();
-        const created = await prisma.notification.create({
-          data: {
-            id: `notif_${nanoid(6)}`,
-            userId: targetUserId,
-            recipientRole: 'parent',
-            type: 'school_notice',
-            category: 'school',
-            title: `School notification: ${cleanSubject}`,
-            description: `${cleanMessage} (Sent to: ${recipientLabel})`,
-            timestamp: new Date().toISOString(),
-            displayTime: `Today, ${nowTime}`,
-            read: false,
-            link: '/notifications',
-          },
+        const nowTime = formatNowTime(tz);
+        const nowIso = new Date().toISOString();
+
+        let targetUserIds: string[] = [];
+        let metaObj: Record<string, unknown> = {
+          senderName: admin.name || 'School Administrator',
+          recipientLabel,
+          targetScope: targetType,
+        };
+
+        if (targetType === 'student' && childId) {
+          const child = await prisma.child.findFirst({
+            where: { id: childId, deletedAt: null },
+          });
+          if (!child) {
+            return NextResponse.json(
+              {
+                ok: false,
+                error: 'Selected student profile does not exist or has been deleted.',
+              },
+              { status: 404 }
+            );
+          }
+          targetUserIds = [child.parentId];
+          recipientLabel = `${child.name} (${child.emergencyContactName || 'Parent'})`;
+          metaObj = {
+            ...metaObj,
+            recipientLabel,
+            childId: child.id,
+            childName: child.name,
+            busNo: child.busNo,
+            busRoute: child.busRoute,
+            schoolName: child.school,
+          };
+        } else if (targetType === 'route' && routeName) {
+          const routeChildren = await prisma.child.findMany({
+            where: {
+              deletedAt: null,
+              busRoute: { equals: routeName, mode: 'insensitive' },
+            },
+            select: { parentId: true, name: true, busNo: true },
+          });
+          targetUserIds = Array.from(new Set(routeChildren.map((c) => c.parentId)));
+          if (targetUserIds.length === 0) {
+            return NextResponse.json(
+              {
+                ok: false,
+                error: `No active parents registered on bus route "${routeName}".`,
+              },
+              { status: 404 }
+            );
+          }
+          recipientLabel = `${routeName} Bus Parents`;
+          metaObj = {
+            ...metaObj,
+            recipientLabel,
+            busRoute: routeName,
+            busNo: routeChildren[0]?.busNo,
+          };
+        } else {
+          const parentUsers = await prisma.user.findMany({
+            where: { role: 'parent' },
+            select: { id: true },
+          });
+          targetUserIds =
+            parentUsers.length > 0 ? parentUsers.map((u) => u.id) : ['all'];
+          if (payload.targetUserId && String(payload.targetUserId) !== 'all' && targetType !== 'all') {
+            targetUserIds = [String(payload.targetUserId)];
+          }
+        }
+
+        metaObj.recipientCount = targetUserIds.length;
+        const metadataJson = JSON.stringify(metaObj);
+
+        const createdList = await prisma.$transaction(
+          targetUserIds.map((uid) =>
+            prisma.notification.create({
+              data: {
+                id: `notif_${nanoid(6)}`,
+                userId: uid,
+                recipientRole: 'parent',
+                type: 'school_notice',
+                category: 'school',
+                title: `School notification: ${cleanSubject}`,
+                description: `${cleanMessage} (Sent to: ${recipientLabel})`,
+                timestamp: nowIso,
+                displayTime: `Today, ${nowTime}`,
+                read: false,
+                link: '/notifications',
+                metadata: metadataJson,
+              },
+            })
+          )
+        );
+
+        return NextResponse.json({
+          ok: true,
+          notification: mapNotification(createdList[0]),
+          recipientCount: createdList.length,
         });
-        return NextResponse.json({ ok: true, notification: mapNotification(created) });
+      }
+
+      if (action === 'admin_delete_student') {
+        const childId = String(payload.id || '');
+        const permanent = Boolean(payload.permanent);
+        const existing = await prisma.child.findUnique({ where: { id: childId } });
+        if (!existing) {
+          return NextResponse.json({ ok: false, error: 'Student not found' }, { status: 404 });
+        }
+
+        if (permanent) {
+          await prisma.$transaction([
+            prisma.pickupRequest.deleteMany({
+              where: { childId, status: { not: 'completed' } },
+            }),
+            prisma.child.delete({ where: { id: childId } }),
+          ]);
+          return NextResponse.json({ ok: true, permanent: true });
+        }
+
+        const stamp = formatDateTimeStamp(tz);
+        const [updated] = await prisma.$transaction([
+          prisma.child.update({
+            where: { id: childId },
+            data: {
+              deletedAt: stamp,
+              deletedReason: 'Removed by School Admin',
+            },
+          }),
+          prisma.pickupRequest.deleteMany({
+            where: { childId, status: { not: 'completed' } },
+          }),
+        ]);
+        return NextResponse.json({ ok: true, child: mapChild(updated) });
+      }
+
+      if (action === 'restore_student') {
+        const childId = String(payload.id || '');
+        const existing = await prisma.child.findUnique({ where: { id: childId } });
+        if (!existing) {
+          return NextResponse.json({ ok: false, error: 'Student not found' }, { status: 404 });
+        }
+        const updated = await prisma.child.update({
+          where: { id: childId },
+          data: { deletedAt: null, deletedReason: null },
+        });
+        return NextResponse.json({ ok: true, child: mapChild(updated) });
+      }
+
+      if (action === 'purge_deleted_students') {
+        const childId = payload.id ? String(payload.id) : null;
+        if (childId) {
+          await prisma.$transaction([
+            prisma.pickupRequest.deleteMany({
+              where: { childId, status: { not: 'completed' } },
+            }),
+            prisma.child.deleteMany({
+              where: { id: childId, NOT: { deletedAt: null } },
+            }),
+          ]);
+        } else {
+          const deletedRows = await prisma.child.findMany({
+            where: { NOT: { deletedAt: null } },
+            select: { id: true },
+          });
+          const ids = deletedRows.map((d) => d.id);
+          if (ids.length === 0) {
+            return NextResponse.json({ ok: true });
+          }
+          await prisma.$transaction([
+            prisma.pickupRequest.deleteMany({
+              where: { childId: { in: ids }, status: { not: 'completed' } },
+            }),
+            prisma.child.deleteMany({ where: { NOT: { deletedAt: null } } }),
+          ]);
+        }
+        return NextResponse.json({ ok: true });
       }
     }
 
@@ -471,8 +735,8 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
 
-      const child = await prisma.child.findUnique({
-        where: { id: String(payload.childId) },
+      const child = await prisma.child.findFirst({
+        where: { id: String(payload.childId), deletedAt: null },
       });
       if (!child) return NextResponse.json({ ok: false }, { status: 404 });
       if (parent && !drv && child.parentId !== parent.id) {
@@ -483,7 +747,7 @@ export async function POST(req: NextRequest) {
         if (child.status === 'on_bus') {
           return NextResponse.json({ ok: true, child: mapChild(child) });
         }
-        const nowTime = formatNowTime();
+        const nowTime = formatNowTime(tz);
         const pickupName = String(payload.locationLabel || child.pickupLabel);
         const [updatedChild, notif] = await prisma.$transaction([
           prisma.child.update({
@@ -503,6 +767,16 @@ export async function POST(req: NextRequest) {
               displayTime: `Today, ${nowTime}`,
               read: false,
               link: '/tracking',
+              metadata: JSON.stringify({
+                senderName: 'Bus Driver / Live GPS',
+                childId: child.id,
+                childName: child.name,
+                busNo: child.busNo,
+                busRoute: child.busRoute,
+                schoolName: child.school,
+                locationLabel: pickupName,
+                targetScope: 'student',
+              }),
             },
           }),
         ]);
@@ -517,7 +791,7 @@ export async function POST(req: NextRequest) {
         if (child.status === 'at_school') {
           return NextResponse.json({ ok: true, child: mapChild(child) });
         }
-        const nowTime = formatNowTime();
+        const nowTime = formatNowTime(tz);
         const [updatedChild, notif] = await prisma.$transaction([
           prisma.child.update({
             where: { id: child.id },
@@ -536,6 +810,15 @@ export async function POST(req: NextRequest) {
               displayTime: `Today, ${nowTime}`,
               read: false,
               link: '/dashboard',
+              metadata: JSON.stringify({
+                senderName: 'Bus Driver / School Gate',
+                childId: child.id,
+                childName: child.name,
+                busNo: child.busNo,
+                busRoute: child.busRoute,
+                schoolName: child.school,
+                targetScope: 'student',
+              }),
             },
           }),
         ]);
@@ -605,6 +888,108 @@ export async function POST(req: NextRequest) {
             userId: { in: [parent.id, 'all'] },
           },
           data: { read: true },
+        });
+      }
+      return NextResponse.json({ ok: true });
+    }
+
+    if (action === 'mark_notification_unread') {
+      const notifId = String(payload.id || '');
+      if (!notifId) {
+        return NextResponse.json({ error: 'Notification ID required' }, { status: 400 });
+      }
+      const admin = await getAdminSession();
+      if (admin) {
+        await prisma.notification.updateMany({
+          where: {
+            id: notifId,
+            recipientRole: { in: ['school_admin', 'both'] },
+          },
+          data: { read: false },
+        });
+        return NextResponse.json({ ok: true });
+      }
+      const parent = await getAuthenticatedParent();
+      if (!parent) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      await prisma.notification.updateMany({
+        where: {
+          id: notifId,
+          recipientRole: { in: ['parent', 'both'] },
+          userId: parent.id,
+        },
+        data: { read: false },
+      });
+      return NextResponse.json({ ok: true });
+    }
+
+    if (action === 'delete_notification') {
+      const notifId = String(payload.id || '');
+      if (!notifId) {
+        return NextResponse.json({ error: 'Notification ID required' }, { status: 400 });
+      }
+      const admin = await getAdminSession();
+      if (admin) {
+        const target = await prisma.notification.findUnique({ where: { id: notifId } });
+        if (
+          target?.type === 'school_notice' &&
+          target.recipientRole === 'parent' &&
+          target.category === 'school'
+        ) {
+          // Delete all fanned-out copies of this sent announcement
+          await prisma.notification.deleteMany({
+            where: {
+              type: 'school_notice',
+              recipientRole: 'parent',
+              title: target.title,
+              timestamp: target.timestamp,
+            },
+          });
+        } else {
+          await prisma.notification.deleteMany({
+            where: {
+              id: notifId,
+              recipientRole: { in: ['school_admin', 'both'] },
+            },
+          });
+        }
+        return NextResponse.json({ ok: true });
+      }
+      const parent = await getAuthenticatedParent();
+      if (!parent) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      await prisma.notification.deleteMany({
+        where: {
+          id: notifId,
+          recipientRole: { in: ['parent', 'both'] },
+          userId: parent.id,
+        },
+      });
+      return NextResponse.json({ ok: true });
+    }
+
+    if (action === 'clear_read_notifications') {
+      const role = payload.role as string | undefined;
+      if (role === 'school_admin') {
+        const admin = await getAdminSession();
+        if (!admin) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        await prisma.notification.deleteMany({
+          where: {
+            recipientRole: { in: ['school_admin', 'both'] },
+            read: true,
+          },
+        });
+      } else {
+        const parent = await getAuthenticatedParent();
+        if (!parent) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        await prisma.notification.deleteMany({
+          where: {
+            recipientRole: { in: ['parent', 'both'] },
+            userId: parent.id,
+            read: true,
+          },
         });
       }
       return NextResponse.json({ ok: true });
@@ -731,17 +1116,72 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'delete_child') {
-      await prisma.child.deleteMany({
-        where: { id: String(payload.id), parentId: parent.id },
+      const childId = String(payload.id || '');
+      const existing = await prisma.child.findFirst({
+        where: { id: childId, parentId: parent.id, deletedAt: null },
       });
+      if (!existing) {
+        return NextResponse.json({ ok: true });
+      }
+
+      const autoDeleteImmediate = Boolean(payload.autoDelete);
+      const stamp = formatDateTimeStamp(tz);
+      const nowTime = formatNowTime(tz);
+
+      if (autoDeleteImmediate) {
+        await prisma.$transaction([
+          prisma.pickupRequest.deleteMany({
+            where: { childId, parentId: parent.id, status: { not: 'completed' } },
+          }),
+          prisma.child.deleteMany({
+            where: { id: childId, parentId: parent.id },
+          }),
+        ]);
+      } else {
+        await prisma.$transaction([
+          prisma.child.updateMany({
+            where: { id: childId, parentId: parent.id },
+            data: {
+              deletedAt: stamp,
+              deletedReason: 'Removed by Parent',
+            },
+          }),
+          prisma.pickupRequest.deleteMany({
+            where: { childId, parentId: parent.id, status: { not: 'completed' } },
+          }),
+          prisma.notification.create({
+            data: {
+              id: `notif_${nanoid(6)}`,
+              userId: 'adm_school',
+              recipientRole: 'school_admin',
+              type: 'school_notice',
+              category: 'system',
+              title: `Student profile removed by parent: ${existing.name}.`,
+              description: `Moved to Deleted Student Profiles and active pickup passes were auto-cleared.`,
+              timestamp: new Date().toISOString(),
+              displayTime: `Today, ${nowTime}`,
+              read: false,
+              link: '/school-admin?tab=students',
+              metadata: JSON.stringify({
+                senderName: parent.name,
+                childId: existing.id,
+                childName: existing.name,
+                busNo: existing.busNo,
+                busRoute: existing.busRoute,
+                schoolName: existing.school,
+              }),
+            },
+          }),
+        ]);
+      }
       return NextResponse.json({ ok: true });
     }
 
     if (action === 'add_caregiver') {
       const dbUser = await prisma.user.findUnique({ where: { id: parent.id } });
       const parentName = dbUser?.name || parent.name;
-      const today = new Date().toISOString().split('T')[0];
-      const nowTime = formatNowTime();
+      const today = formatTodayDate(tz);
+      const nowTime = formatNowTime(tz);
       const cgId = String(payload.id || `cg_${nanoid(6)}`);
       const cgName = sanitizeInput(String(payload.name || ''));
       const idProofType = String(payload.idProofType || 'Aadhaar');
@@ -836,7 +1276,7 @@ export async function POST(req: NextRequest) {
 
     if (action === 'create_pickup_request') {
       const child = await prisma.child.findFirst({
-        where: { id: String(payload.childId), parentId: parent.id },
+        where: { id: String(payload.childId), parentId: parent.id, deletedAt: null },
       });
       const caregiver = await prisma.caregiver.findFirst({
         where: { id: String(payload.caregiverId), parentId: parent.id },
@@ -849,7 +1289,7 @@ export async function POST(req: NextRequest) {
 
       const otp = generateDemoOtp();
       const id = String(payload.id || `pr_${nanoid(6)}`);
-      const nowTime = formatNowTime();
+      const nowTime = formatNowTime(tz);
       const qrPayload = `MOMSCONNECT|${id.toUpperCase()}|${child.name
         .toUpperCase()
         .replace(/\s+/g, '-')}|${caregiver.name

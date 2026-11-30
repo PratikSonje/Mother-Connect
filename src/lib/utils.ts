@@ -22,14 +22,129 @@ export function generateDemoOtp(): string {
   return Math.floor(1000 + Math.random() * 9000).toString();
 }
 
+export const DEFAULT_TIME_ZONE = 'Asia/Kolkata';
+
+export function resolveValidTimeZone(timeZone?: unknown): string {
+  if (typeof timeZone === 'string' && timeZone.trim()) {
+    try {
+      Intl.DateTimeFormat(undefined, { timeZone: timeZone.trim() });
+      return timeZone.trim();
+    } catch {
+      // fall through to default timezone
+    }
+  }
+  return DEFAULT_TIME_ZONE;
+}
+
+export function getClientTimeZone(): string {
+  if (typeof window !== 'undefined') {
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (tz) return resolveValidTimeZone(tz);
+    } catch {
+      // ignore
+    }
+  }
+  return DEFAULT_TIME_ZONE;
+}
+
+export function formatTimeInZone(
+  input: Date | string = new Date(),
+  timeZone?: string,
+  includeSeconds = false
+): string {
+  const date = typeof input === 'string' ? new Date(input) : input;
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    ...(includeSeconds ? { second: '2-digit' } : {}),
+    hour12: true,
+    timeZone: resolveValidTimeZone(timeZone),
+  });
+}
+
+export function formatDateKeyInZone(
+  input: Date | string = new Date(),
+  timeZone?: string
+): string {
+  const date = typeof input === 'string' ? new Date(input) : input;
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString('en-CA', {
+    timeZone: resolveValidTimeZone(timeZone),
+  });
+}
+
+export function formatNotificationDisplayTime(
+  timestamp?: string,
+  fallbackDisplayTime?: string,
+  timeZone?: string
+): string {
+  if (!timestamp) return fallbackDisplayTime || '';
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return fallbackDisplayTime || '';
+
+  const tz = timeZone ? resolveValidTimeZone(timeZone) : getClientTimeZone();
+  const timeStr = formatTimeInZone(date, tz);
+  const targetDay = formatDateKeyInZone(date, tz);
+  const todayDay = formatDateKeyInZone(new Date(), tz);
+
+  if (targetDay === todayDay) {
+    return `Today, ${timeStr}`;
+  }
+
+  const [y, m, d] = todayDay.split('-').map(Number);
+  const yesterdayDay = new Date(Date.UTC(y, m - 1, d - 1))
+    .toISOString()
+    .split('T')[0];
+
+  if (targetDay === yesterdayDay) {
+    return `Yesterday, ${timeStr}`;
+  }
+
+  const shortDate = date.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    timeZone: tz,
+  });
+  return `${shortDate}, ${timeStr}`;
+}
+
+export function formatNotificationFullDateTime(
+  timestamp?: string,
+  fallbackDisplayTime?: string,
+  timeZone?: string
+): string {
+  if (!timestamp) return fallbackDisplayTime || '';
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return fallbackDisplayTime || '';
+
+  const tz = timeZone ? resolveValidTimeZone(timeZone) : getClientTimeZone();
+  return date.toLocaleString('en-IN', {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+    timeZone: tz,
+  });
+}
+
 export function formatReadableDate(dateStr: string): string {
   try {
-    const date = new Date(dateStr);
+    const normalized = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+      ? `${dateStr}T12:00:00`
+      : dateStr;
+    const date = new Date(normalized);
     if (Number.isNaN(date.getTime())) return dateStr;
     return date.toLocaleDateString('en-IN', {
       day: '2-digit',
       month: 'short',
       year: 'numeric',
+      timeZone: getClientTimeZone(),
     });
   } catch {
     return dateStr;

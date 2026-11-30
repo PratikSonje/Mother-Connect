@@ -49,7 +49,7 @@ async function isAuthorizedForBus(busNo: string, requireWrite: boolean) {
 
   if (isDatabaseConfigured()) {
     const parentChildren = await prisma.child.findMany({
-      where: { parentId: parent.id },
+      where: { parentId: parent.id, deletedAt: null },
       select: { busNo: true },
     });
     const ownsBus = parentChildren.some(

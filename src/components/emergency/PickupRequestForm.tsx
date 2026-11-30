@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { QRDisplay } from './QRDisplay';
 import { StatusTracker } from './StatusTracker';
+import { formatDateKeyInZone, getClientTimeZone } from '@/lib/utils';
 import { useAppStore } from '@/store/useAppStore';
 
 export function PickupRequestForm() {
@@ -30,7 +31,9 @@ export function PickupRequestForm() {
   const [childId, setChildId] = React.useState(children[0]?.id || '');
   const [caregiverId, setCaregiverId] = React.useState(approvedCaregivers[0]?.id || '');
   const [reason, setReason] = React.useState('');
-  const [date, setDate] = React.useState(() => new Date().toISOString().split('T')[0]);
+  const [date, setDate] = React.useState(() =>
+    formatDateKeyInZone(new Date(), getClientTimeZone())
+  );
   const [time, setTime] = React.useState('14:30');
   const [selectedRequestId, setSelectedRequestId] = React.useState<string | null>(
     activePickupRequests[0]?.id || null

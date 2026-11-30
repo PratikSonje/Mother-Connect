@@ -34,6 +34,11 @@ export function ChildCard({ child }: { child: Child }) {
             <p className="mt-0.5 text-xs font-medium text-[#8B1A4A]">
               {child.busRoute} ({child.busNo}) &bull; Stop: {child.pickupLocation.label.split(',')[0]}
             </p>
+            {child.estimatedTime && (
+              <p className="mt-0.5 text-[11px] font-semibold text-emerald-700">
+                Status Update: {child.estimatedTime}
+              </p>
+            )}
           </div>
         </div>
 

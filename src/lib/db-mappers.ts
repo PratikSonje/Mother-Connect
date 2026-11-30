@@ -19,18 +19,25 @@ import type {
   HandoverRecord,
   NotificationCategory,
   NotificationItem,
+  NotificationMetadata,
   NotificationRecipient,
   NotificationType,
   PickupRequest,
   PickupStatus,
 } from '@/types';
 
-export function formatNowTime(): string {
-  return new Date().toLocaleTimeString('en-IN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  });
+import { formatDateKeyInZone, formatTimeInZone } from '@/lib/utils';
+
+export function formatNowTime(timeZone?: string): string {
+  return formatTimeInZone(new Date(), timeZone);
+}
+
+export function formatTodayDate(timeZone?: string): string {
+  return formatDateKeyInZone(new Date(), timeZone);
+}
+
+export function formatDateTimeStamp(timeZone?: string): string {
+  return `${formatTodayDate(timeZone)} ${formatNowTime(timeZone)}`;
 }
 
 export function mapChild(c: PrismaChild): Child {
@@ -63,6 +70,8 @@ export function mapChild(c: PrismaChild): Child {
       lat: c.schoolLat,
       lng: c.schoolLng,
     },
+    deletedAt: c.deletedAt ?? undefined,
+    deletedReason: c.deletedReason ?? undefined,
   };
 }
 
@@ -136,6 +145,14 @@ export function mapHandoverRecord(hr: PrismaHandoverRecord): HandoverRecord {
 }
 
 export function mapNotification(n: PrismaNotification): NotificationItem {
+  let metadata: NotificationMetadata | undefined;
+  if (n.metadata) {
+    try {
+      metadata = JSON.parse(n.metadata) as NotificationMetadata;
+    } catch {
+      metadata = undefined;
+    }
+  }
   return {
     id: n.id,
     userId: n.userId,
@@ -148,18 +165,20 @@ export function mapNotification(n: PrismaNotification): NotificationItem {
     displayTime: n.displayTime,
     read: n.read,
     link: n.link ?? undefined,
+    metadata,
   };
 }
 
 export function mapAdminParentSummary(
   u: PrismaUser & { children: PrismaChild[] }
 ): AdminParentSummary {
+  const activeChildren = u.children.filter((c) => !c.deletedAt);
   return {
     id: u.id,
     parentName: u.name,
-    phone: u.phone || u.children[0]?.emergencyContact || '—',
+    phone: u.phone || activeChildren[0]?.emergencyContact || u.children[0]?.emergencyContact || '—',
     email: u.email || '—',
-    childrenNames: u.children.map((c) => c.name),
+    childrenNames: activeChildren.map((c) => c.name),
     status: 'Active',
   };
 }

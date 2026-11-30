@@ -21,7 +21,11 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Logo } from '@/components/layout/Logo';
 import { useAppStore } from '@/store/useAppStore';
-import { haversineDistanceKm } from '@/lib/utils';
+import {
+  formatTimeInZone,
+  getClientTimeZone,
+  haversineDistanceKm,
+} from '@/lib/utils';
 
 function normalizeBusCode(val: string): string {
   return val.replace(/[\s-]+/g, '').trim().toLowerCase();
@@ -161,7 +165,7 @@ export function DriverConsole() {
       };
 
       setCurrentCoords({ lat, lng, speed: speedKmh });
-      setLastSent(new Date().toLocaleTimeString('en-IN'));
+      setLastSent(formatTimeInZone(new Date(), getClientTimeZone(), true));
 
       try {
         const bc = new BroadcastChannel('moms-connect-bus-live');

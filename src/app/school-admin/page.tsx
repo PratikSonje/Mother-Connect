@@ -2,11 +2,13 @@
 
 import * as React from 'react';
 import {
+  ArchiveRestore,
   Bell,
   Bus,
   CheckCheck,
   CheckCircle2,
   Clock,
+  Eye,
   GraduationCap,
   Handshake,
   IdCard,
@@ -24,8 +26,10 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { NotificationDetailModal } from '@/components/notifications/NotificationDetailModal';
 import { useAppStore } from '@/store/useAppStore';
-import { getInitials } from '@/lib/utils';
+import { formatNotificationDisplayTime, getInitials } from '@/lib/utils';
+import type { NotificationItem } from '@/types';
 
 type AdminTab =
   | 'otp_verify'
@@ -41,22 +45,31 @@ export default function SchoolAdminPage() {
   const {
     adminParents,
     children,
+    deletedChildren,
     extraSchoolStudents,
     drivers,
     caregivers,
     pickupRequests,
     handoverRecords,
     notifications,
+    sentAnnouncements,
+    autoCleanedCount,
     addDriver,
     toggleDriverActive,
     removeDriver,
     updateChild,
+    adminDeleteStudent,
+    restoreDeletedStudent,
+    purgeDeletedStudents,
     setCaregiverStatus,
     verifyPickupRequest,
     completePickupHandover,
     sendAdminNotification,
     markNotificationRead,
+    markNotificationUnread,
     markAllNotificationsRead,
+    deleteNotification,
+    clearReadNotifications,
   } = useAppStore();
 
   const [activeTab, setActiveTab] = React.useState<AdminTab>('otp_verify');
@@ -114,12 +127,41 @@ export default function SchoolAdminPage() {
   const [recipientGroup, setRecipientGroup] = React.useState('all');
   const [notifSubject, setNotifSubject] = React.useState('');
   const [notifMessage, setNotifMessage] = React.useState('');
-  const [notifSent, setNotifSent] = React.useState(false);
+  const [notifSending, setNotifSending] = React.useState(false);
+  const [notifFeedback, setNotifFeedback] = React.useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+
+  // Admin Alert search/filter & Notification Detail modal
+  const [alertFilter, setAlertFilter] = React.useState<'all' | 'unread' | 'emergency'>('all');
+  const [alertSearch, setAlertSearch] = React.useState('');
+  const [selectedNotif, setSelectedNotif] = React.useState<{
+    item: NotificationItem;
+    readOnlyStatus?: boolean;
+  } | null>(null);
 
   const adminNotifications = notifications.filter(
     (n) => n.recipientRole === 'school_admin' || n.recipientRole === 'both'
   );
   const unreadAdminAlerts = adminNotifications.filter((n) => !n.read).length;
+  const readAdminAlerts = adminNotifications.length - unreadAdminAlerts;
+  const filteredAdminAlerts = adminNotifications.filter((n) => {
+    if (alertFilter === 'unread' && n.read) return false;
+    if (
+      alertFilter === 'emergency' &&
+      n.type !== 'emergency_submitted' &&
+      n.type !== 'handover'
+    ) {
+      return false;
+    }
+    const q = alertSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      n.title.toLowerCase().includes(q) ||
+      (n.description || '').toLowerCase().includes(q)
+    );
+  });
 
   const pendingCaregiversCount = caregivers.filter(
     (c) => c.status === 'pending'
@@ -228,35 +270,57 @@ export default function SchoolAdminPage() {
     setDrvPass('');
   };
 
-  const handleSendNotif = (e: React.FormEvent) => {
+  const handleSendNotif = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!notifSubject.trim() || !notifMessage.trim()) return;
+    setNotifSending(true);
+    setNotifFeedback(null);
 
     let recipientLabel = 'All Registered Parents';
     let targetUserId = 'all';
+    let targetType: 'all' | 'student' | 'route' = 'all';
+    let childId: string | undefined;
+    let routeName: string | undefined;
 
     if (recipientGroup.startsWith('student:')) {
-      const studentId = recipientGroup.slice('student:'.length);
-      const stu = allStudents.find((s) => s.id === studentId);
+      targetType = 'student';
+      childId = recipientGroup.slice('student:'.length);
+      const stu = allStudents.find((s) => s.id === childId);
       if (stu) {
         recipientLabel = `${stu.name} (${stu.parentName || 'Parent'})`;
         targetUserId = stu.parentId || 'all';
       }
     } else if (recipientGroup.startsWith('route:')) {
-      const route = recipientGroup.slice('route:'.length);
-      recipientLabel = `${route} Bus Parents`;
+      targetType = 'route';
+      routeName = recipientGroup.slice('route:'.length);
+      recipientLabel = `${routeName} Bus Parents`;
     }
 
-    sendAdminNotification({
+    const result = await sendAdminNotification({
       subject: notifSubject,
       message: notifMessage,
       recipientLabel,
       targetUserId,
+      targetType,
+      childId,
+      routeName,
     });
+
+    setNotifSending(false);
+    if (!result.ok) {
+      setNotifFeedback({ ok: false, text: result.error });
+      return;
+    }
+
     setNotifSubject('');
     setNotifMessage('');
-    setNotifSent(true);
-    setTimeout(() => setNotifSent(false), 3000);
+    setNotifFeedback({
+      ok: true,
+      text: `Notification delivered to ${result.recipientCount} parent account${
+        result.recipientCount === 1 ? '' : 's'
+      } (${recipientLabel}).`,
+    });
+    setTimeout(() => setNotifFeedback(null), 4000);
   };
 
   const stats = [
@@ -349,7 +413,13 @@ export default function SchoolAdminPage() {
           { key: 'otp_verify', label: `OTP Gate Verify (${activePickupsCount})` },
           { key: 'alerts', label: `Admin Alerts (${unreadAdminAlerts})` },
           { key: 'parents', label: `Parents (${adminParents.length})` },
-          { key: 'students', label: `Students (${allStudents.length})` },
+          {
+            key: 'students',
+            label:
+              deletedChildren.length > 0
+                ? `Students (${allStudents.length} • ${deletedChildren.length} Deleted)`
+                : `Students (${allStudents.length})`,
+          },
           { key: 'drivers', label: `Drivers & Logins (${drivers.length})` },
           { key: 'caregivers', label: `Caregiver Approvals (${pendingCaregiversCount})` },
           { key: 'handovers', label: 'Handover Records' },
@@ -583,41 +653,93 @@ export default function SchoolAdminPage() {
       {/* TAB 2: Admin Alerts */}
       {activeTab === 'alerts' && (
         <Card>
-          <CardHeader className="flex flex-row items-center justify-between">
+          <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <CardTitle>Live School Admin Alerts</CardTitle>
               <p className="text-xs text-[#6B7280] mt-0.5">
-                Triggered automatically when a parent requests emergency pickup or when
-                an emergency caregiver picks up a child from school.
+                Triggered automatically when a parent requests emergency pickup,
+                removes a student profile, or completes school handover.
               </p>
             </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => markAllNotificationsRead('school_admin')}
-              disabled={unreadAdminAlerts === 0}
-            >
-              <CheckCheck className="h-4 w-4 text-[#E91E7B]" />
-              Mark all read
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => markAllNotificationsRead('school_admin')}
+                disabled={unreadAdminAlerts === 0}
+              >
+                <CheckCheck className="h-4 w-4 text-[#E91E7B]" />
+                Mark all read
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => clearReadNotifications('school_admin')}
+                disabled={readAdminAlerts === 0}
+                className="border-red-200 text-red-600 hover:bg-red-50"
+              >
+                <Trash2 className="h-4 w-4" />
+                Clear Read ({readAdminAlerts})
+              </Button>
+            </div>
           </CardHeader>
-          <CardContent className="space-y-3">
-            {adminNotifications.length === 0 ? (
+          <CardContent className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-wrap gap-2">
+                {(
+                  [
+                    { key: 'all', label: `All (${adminNotifications.length})` },
+                    { key: 'unread', label: `Unread (${unreadAdminAlerts})` },
+                    { key: 'emergency', label: 'Emergency & Handovers' },
+                  ] as const
+                ).map((pill) => (
+                  <button
+                    key={pill.key}
+                    type="button"
+                    onClick={() => setAlertFilter(pill.key)}
+                    className={`rounded-full px-3.5 py-1 text-xs font-semibold transition-all ${
+                      alertFilter === pill.key
+                        ? 'bg-[#8B1A4A] text-white shadow-xs'
+                        : 'bg-white text-[#6B7280] border border-[#F3D9E5] hover:bg-[#FFF0F5] hover:text-[#8B1A4A]'
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                ))}
+              </div>
+              <div className="relative w-full sm:w-64">
+                <Search className="absolute left-3 top-3 h-4 w-4 text-gray-400" />
+                <Input
+                  placeholder="Search admin alerts..."
+                  value={alertSearch}
+                  onChange={(e) => setAlertSearch(e.target.value)}
+                  className="pl-9"
+                />
+              </div>
+            </div>
+
+            {filteredAdminAlerts.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-[#F3D9E5] bg-[#FFF7FA] p-6 text-center text-xs text-[#6B7280]">
-                No admin alerts yet. Alerts appear here automatically on emergency pickup
-                requests and completed school handovers.
+                No matching admin alerts right now.
               </div>
             ) : (
-              adminNotifications.map((item) => (
+              filteredAdminAlerts.map((item) => (
                 <div
                   key={item.id}
-                  className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border p-4 ${
+                  className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border p-4 transition-colors ${
                     !item.read
                       ? 'border-l-4 border-l-[#E91E7B] border-[#F3D9E5] bg-[#FFF7FA]'
                       : 'border-gray-100 bg-white'
                   }`}
                 >
-                  <div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!item.read) markNotificationRead(item.id);
+                      setSelectedNotif({ item });
+                    }}
+                    className="min-w-0 flex-1 text-left"
+                  >
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="text-sm font-semibold text-[#2D2D2D]">
                         {item.title}
@@ -625,22 +747,35 @@ export default function SchoolAdminPage() {
                       {!item.read && <Badge variant="pink">New Alert</Badge>}
                     </div>
                     {item.description && (
-                      <p className="mt-0.5 text-xs text-[#6B7280]">
+                      <p className="mt-0.5 text-xs text-[#6B7280] line-clamp-2">
                         {item.description}
                       </p>
                     )}
                     <p className="mt-1 text-[11px] text-gray-400">
-                      {item.displayTime}
+                      {formatNotificationDisplayTime(item.timestamp, item.displayTime)}
                     </p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => setActiveTab('otp_verify')}
+                      onClick={() => {
+                        if (!item.read) markNotificationRead(item.id);
+                        setSelectedNotif({ item });
+                      }}
                     >
-                      Verify OTP
+                      <Eye className="h-3.5 w-3.5 text-[#8B1A4A]" />
+                      Details
                     </Button>
+                    {item.type === 'emergency_submitted' && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setActiveTab('otp_verify')}
+                      >
+                        Verify OTP
+                      </Button>
+                    )}
                     {!item.read && (
                       <Button
                         size="sm"
@@ -650,6 +785,15 @@ export default function SchoolAdminPage() {
                         Mark read
                       </Button>
                     )}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Delete alert: ${item.title}`}
+                      onClick={() => deleteNotification(item.id)}
+                      className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
                   </div>
                 </div>
               ))
@@ -714,121 +858,244 @@ export default function SchoolAdminPage() {
 
       {/* TAB 3: Students Directory */}
       {activeTab === 'students' && (
-        <Card>
-          <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <CardTitle>Enrolled Students Directory</CardTitle>
-              <p className="text-xs text-[#6B7280]">
-                All students registered in the MOM&rsquo;S CONNECT portal with parent
-                contacts, pickup stops, and assigned buses.
-              </p>
+        <div className="space-y-6">
+          {autoCleanedCount > 0 && (
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-800">
+              Auto-cleaned {autoCleanedCount} student/parent profile
+              {autoCleanedCount === 1 ? '' : 's'} whose parent account was deleted.
             </div>
-            <div className="relative w-full sm:w-72">
-              <Search className="absolute left-3 top-3 h-4 w-4 text-gray-400" />
-              <Input
-                placeholder="Search student, grade, bus..."
-                value={studentSearch}
-                onChange={(e) => setStudentSearch(e.target.value)}
-                className="pl-9"
-              />
-            </div>
-          </CardHeader>
-          <CardContent>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs sm:text-sm">
-                <thead>
-                  <tr className="border-b border-[#F3D9E5] text-[#6B7280]">
-                    <th className="py-2.5 pr-4 font-semibold">Student</th>
-                    <th className="py-2.5 pr-4 font-semibold">Grade</th>
-                    <th className="py-2.5 pr-4 font-semibold">Parent &amp; Phone</th>
-                    <th className="py-2.5 pr-4 font-semibold">Assigned Bus</th>
-                    <th className="py-2.5 pr-4 font-semibold">Pickup Stop</th>
-                    <th className="py-2.5 font-semibold">Live Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {filteredStudents.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="py-8 text-center text-xs text-[#6B7280]">
-                        No students registered in the portal yet. Students added by parents appear here automatically.
-                      </td>
+          )}
+
+          <Card>
+            <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <CardTitle>Enrolled Students Directory</CardTitle>
+                <p className="text-xs text-[#6B7280]">
+                  All active students registered in the MOM&rsquo;S CONNECT portal with
+                  parent contacts, pickup stops, and assigned buses.
+                </p>
+              </div>
+              <div className="relative w-full sm:w-72">
+                <Search className="absolute left-3 top-3 h-4 w-4 text-gray-400" />
+                <Input
+                  placeholder="Search student, grade, bus..."
+                  value={studentSearch}
+                  onChange={(e) => setStudentSearch(e.target.value)}
+                  className="pl-9"
+                />
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs sm:text-sm">
+                  <thead>
+                    <tr className="border-b border-[#F3D9E5] text-[#6B7280]">
+                      <th className="py-2.5 pr-4 font-semibold">Student</th>
+                      <th className="py-2.5 pr-4 font-semibold">Grade</th>
+                      <th className="py-2.5 pr-4 font-semibold">Parent &amp; Phone</th>
+                      <th className="py-2.5 pr-4 font-semibold">Assigned Bus</th>
+                      <th className="py-2.5 pr-4 font-semibold">Pickup Stop</th>
+                      <th className="py-2.5 pr-4 font-semibold">Live Status</th>
+                      <th className="py-2.5 font-semibold">Action</th>
                     </tr>
-                  ) : (
-                    filteredStudents.map((stu) => (
-                    <tr key={stu.id} className="hover:bg-[#FFF7FA]">
-                      <td className="py-3 pr-4 font-semibold text-[#2D2D2D]">
-                        {stu.name}{' '}
-                        <span className="text-[11px] font-normal text-[#8B1A4A]">
-                          ({stu.bloodGroup})
-                        </span>
-                      </td>
-                      <td className="py-3 pr-4">
-                        {stu.grade} ({stu.section})
-                      </td>
-                      <td className="py-3 pr-4">
-                        <p className="font-medium">{stu.parentName}</p>
-                        <p className="text-[11px] text-[#6B7280]">{stu.parentPhone}</p>
-                      </td>
-                      <td className="py-3 pr-4">
-                        <p className="font-medium text-[#2D2D2D]">
-                          {stu.busNo} &bull; {stu.busRoute}
-                        </p>
-                        {drivers.length > 0 && children.some((c) => c.id === stu.id) && (
-                          <select
-                            aria-label={`Assign bus driver for ${stu.name}`}
-                            value={
-                              drivers.find(
-                                (d) =>
-                                  d.busNo.toLowerCase() === stu.busNo.toLowerCase()
-                              )?.id || ''
-                            }
-                            onChange={(e) => {
-                              const drv = drivers.find((d) => d.id === e.target.value);
-                              if (drv) {
-                                updateChild(stu.id, {
-                                  busNo: drv.busNo,
-                                  busRoute: drv.busRoute,
-                                });
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {filteredStudents.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-8 text-center text-xs text-[#6B7280]">
+                          No active students registered in the portal yet. Students added
+                          by parents appear here automatically.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredStudents.map((stu) => (
+                        <tr key={stu.id} className="hover:bg-[#FFF7FA]">
+                          <td className="py-3 pr-4 font-semibold text-[#2D2D2D]">
+                            {stu.name}{' '}
+                            <span className="text-[11px] font-normal text-[#8B1A4A]">
+                              ({stu.bloodGroup})
+                            </span>
+                          </td>
+                          <td className="py-3 pr-4">
+                            {stu.grade} ({stu.section})
+                          </td>
+                          <td className="py-3 pr-4">
+                            <p className="font-medium">{stu.parentName}</p>
+                            <p className="text-[11px] text-[#6B7280]">{stu.parentPhone}</p>
+                          </td>
+                          <td className="py-3 pr-4">
+                            <p className="font-medium text-[#2D2D2D]">
+                              {stu.busNo} &bull; {stu.busRoute}
+                            </p>
+                            {drivers.length > 0 && children.some((c) => c.id === stu.id) && (
+                              <select
+                                aria-label={`Assign bus driver for ${stu.name}`}
+                                value={
+                                  drivers.find(
+                                    (d) =>
+                                      d.busNo.toLowerCase() === stu.busNo.toLowerCase()
+                                  )?.id || ''
+                                }
+                                onChange={(e) => {
+                                  const drv = drivers.find((d) => d.id === e.target.value);
+                                  if (drv) {
+                                    updateChild(stu.id, {
+                                      busNo: drv.busNo,
+                                      busRoute: drv.busRoute,
+                                    });
+                                  }
+                                }}
+                                className="mt-1 h-7 rounded-lg border border-[#F5D0E0] bg-white px-2 text-[11px] text-[#8B1A4A] focus:border-[#E91E7B] focus:outline-none"
+                              >
+                                <option value="">Assign registered bus...</option>
+                                {drivers.map((d) => (
+                                  <option key={d.id} value={d.id}>
+                                    {d.busNo} • {d.busRoute} ({d.name})
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </td>
+                          <td className="py-3 pr-4 max-w-[220px] truncate text-[#6B7280]">
+                            {stu.pickupStop}
+                          </td>
+                          <td className="py-3 pr-4">
+                            <Badge
+                              variant={
+                                stu.status === 'on_bus'
+                                  ? 'success'
+                                  : stu.status === 'at_school'
+                                  ? 'info'
+                                  : 'neutral'
                               }
-                            }}
-                            className="mt-1 h-7 rounded-lg border border-[#F5D0E0] bg-white px-2 text-[11px] text-[#8B1A4A] focus:border-[#E91E7B] focus:outline-none"
-                          >
-                            <option value="">Assign registered bus...</option>
-                            {drivers.map((d) => (
-                              <option key={d.id} value={d.id}>
-                                {d.busNo} • {d.busRoute} ({d.name})
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                      </td>
-                      <td className="py-3 pr-4 max-w-[220px] truncate text-[#6B7280]">
-                        {stu.pickupStop}
-                      </td>
-                      <td className="py-3">
-                        <Badge
-                          variant={
-                            stu.status === 'on_bus'
-                              ? 'success'
-                              : stu.status === 'at_school'
-                              ? 'info'
-                              : 'neutral'
-                          }
-                        >
-                          {stu.status === 'on_bus'
-                            ? 'On Bus'
-                            : stu.status === 'at_school'
-                            ? 'At School'
-                            : 'At Home'}
-                        </Badge>
-                      </td>
-                    </tr>
-                  )))}
-                </tbody>
-              </table>
-            </div>
-          </CardContent>
-        </Card>
+                            >
+                              {stu.status === 'on_bus'
+                                ? 'On Bus'
+                                : stu.status === 'at_school'
+                                ? 'At School'
+                                : 'At Home'}
+                            </Badge>
+                          </td>
+                          <td className="py-3">
+                            {children.some((c) => c.id === stu.id) && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => adminDeleteStudent(stu.id, false)}
+                                className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                                title="Move to Deleted Student Profiles"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Separate Section: Deleted / Removed Student Profiles */}
+          <Card className="border-amber-200/80">
+            <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <CardTitle className="flex items-center gap-2 text-[#8B1A4A]">
+                  Deleted Student Profiles ({deletedChildren.length})
+                </CardTitle>
+                <p className="text-xs text-[#6B7280] mt-0.5">
+                  Students whose profiles were removed by parents or admin. Pending
+                  pickup passes are auto-deleted; accounts deleted in authentication
+                  are auto-purged on sync.
+                </p>
+              </div>
+              {deletedChildren.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={() => purgeDeletedStudents()}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Auto-Delete All ({deletedChildren.length})
+                </Button>
+              )}
+            </CardHeader>
+            <CardContent>
+              {deletedChildren.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#F3D9E5] bg-[#FFF7FA] p-6 text-center text-xs text-[#6B7280]">
+                  No deleted student profiles in archive.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs sm:text-sm">
+                    <thead>
+                      <tr className="border-b border-[#F3D9E5] text-[#6B7280]">
+                        <th className="py-2.5 pr-4 font-semibold">Student</th>
+                        <th className="py-2.5 pr-4 font-semibold">Parent &amp; Phone</th>
+                        <th className="py-2.5 pr-4 font-semibold">Last Bus</th>
+                        <th className="py-2.5 pr-4 font-semibold">Deleted Info</th>
+                        <th className="py-2.5 font-semibold">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {deletedChildren.map((dc) => (
+                        <tr key={dc.id} className="hover:bg-amber-50/40">
+                          <td className="py-3 pr-4 font-semibold text-[#2D2D2D]">
+                            {dc.name}{' '}
+                            <span className="text-[11px] font-normal text-[#6B7280]">
+                              ({dc.grade} {dc.section})
+                            </span>
+                          </td>
+                          <td className="py-3 pr-4">
+                            <p className="font-medium">{dc.emergencyContactName}</p>
+                            <p className="text-[11px] text-[#6B7280]">
+                              {dc.emergencyContact}
+                            </p>
+                          </td>
+                          <td className="py-3 pr-4 text-xs text-[#6B7280]">
+                            {dc.busNo} &bull; {dc.busRoute}
+                          </td>
+                          <td className="py-3 pr-4">
+                            <Badge variant="warning">
+                              {dc.deletedReason || 'Deleted Profile'}
+                            </Badge>
+                            {dc.deletedAt && (
+                              <p className="mt-1 text-[11px] text-[#6B7280]">
+                                {dc.deletedAt}
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-3">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => restoreDeletedStudent(dc.id)}
+                              >
+                                <ArchiveRestore className="h-3.5 w-3.5 text-emerald-700" />
+                                Restore
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="danger"
+                                onClick={() => purgeDeletedStudents(dc.id)}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Delete Permanently
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {/* TAB 4: Driver Management & Credentials */}
@@ -1125,99 +1392,199 @@ export default function SchoolAdminPage() {
 
       {/* TAB 7: Broadcast Notification */}
       {activeTab === 'notify' && (
-        <Card className="max-w-2xl">
-          <CardHeader>
-            <CardTitle>Broadcast School Notification to Parents</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={handleSendNotif} className="space-y-4">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-[#2D2D2D]">
-                  Select Recipients
-                </label>
-                <select
-                  value={recipientGroup}
-                  onChange={(e) => setRecipientGroup(e.target.value)}
-                  className="h-10 w-full rounded-xl border border-gray-200 bg-white px-3 text-sm focus:border-[#E91E7B] focus:outline-none"
-                >
-                  <option value="all">
-                    {allStudents.length > 0
-                      ? `All Registered Parents (${allStudents.length} student${allStudents.length === 1 ? '' : 's'})`
-                      : 'All Registered Parents'}
-                  </option>
-                  {allStudents.length > 0 && (
-                    <optgroup label="Registered Students">
-                      {allStudents.map((stu) => (
-                        <option key={stu.id} value={`student:${stu.id}`}>
-                          {stu.name} — Grade {stu.grade}
-                          {stu.section ? ` (${stu.section})` : ''} • Parent:{' '}
-                          {stu.parentName || 'Registered Parent'} •{' '}
-                          {stu.busNo || stu.busRoute}
-                        </option>
-                      ))}
-                    </optgroup>
+        <div className="grid gap-6 lg:grid-cols-12">
+          <Card className="lg:col-span-6">
+            <CardHeader>
+              <CardTitle>Broadcast School Notification to Parents</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={handleSendNotif} className="space-y-4">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#2D2D2D]">
+                    Select Recipients
+                  </label>
+                  <select
+                    value={recipientGroup}
+                    onChange={(e) => setRecipientGroup(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-gray-200 bg-white px-3 text-sm focus:border-[#E91E7B] focus:outline-none"
+                  >
+                    <option value="all">
+                      {allStudents.length > 0
+                        ? `All Registered Parents (${allStudents.length} student${allStudents.length === 1 ? '' : 's'})`
+                        : 'All Registered Parents'}
+                    </option>
+                    {allStudents.length > 0 && (
+                      <optgroup label="Registered Students">
+                        {allStudents.map((stu) => (
+                          <option key={stu.id} value={`student:${stu.id}`}>
+                            {stu.name} — Grade {stu.grade}
+                            {stu.section ? ` (${stu.section})` : ''} • Parent:{' '}
+                            {stu.parentName || 'Registered Parent'} •{' '}
+                            {stu.busNo || stu.busRoute}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {Array.from(
+                      new Set(allStudents.map((s) => s.busRoute).filter(Boolean))
+                    ).length > 0 && (
+                      <optgroup label="By Bus Route">
+                        {Array.from(
+                          new Set(allStudents.map((s) => s.busRoute).filter(Boolean))
+                        ).map((r) => (
+                          <option key={r} value={`route:${r}`}>
+                            {r} Bus Parents
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                  {allStudents.length === 0 && (
+                    <p className="mt-1.5 text-[11px] text-[#6B7280]">
+                      No students registered yet. Students added by parents will appear
+                      here automatically.
+                    </p>
                   )}
-                  {Array.from(
-                    new Set(allStudents.map((s) => s.busRoute).filter(Boolean))
-                  ).length > 0 && (
-                    <optgroup label="By Bus Route">
-                      {Array.from(
-                        new Set(allStudents.map((s) => s.busRoute).filter(Boolean))
-                      ).map((r) => (
-                        <option key={r} value={`route:${r}`}>
-                          {r} Bus Parents
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
-                {allStudents.length === 0 && (
-                  <p className="mt-1.5 text-[11px] text-[#6B7280]">
-                    No students registered yet. Students added by parents will appear here automatically.
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#2D2D2D]">
+                    Subject *
+                  </label>
+                  <Input
+                    placeholder="e.g. Early dispersal due to monsoon advisory"
+                    value={notifSubject}
+                    onChange={(e) => setNotifSubject(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#2D2D2D]">
+                    Message *
+                  </label>
+                  <textarea
+                    rows={3}
+                    placeholder="Write important safety or school announcement..."
+                    value={notifMessage}
+                    onChange={(e) => setNotifMessage(e.target.value)}
+                    className="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#E91E7B] focus:outline-none"
+                    required
+                  />
+                </div>
+
+                {notifFeedback && (
+                  <p
+                    className={`rounded-xl p-3 text-xs font-semibold border ${
+                      notifFeedback.ok
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-red-50 text-red-600 border-red-200'
+                    }`}
+                  >
+                    {notifFeedback.text}
                   </p>
                 )}
-              </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-[#2D2D2D]">
-                  Subject *
-                </label>
-                <Input
-                  placeholder="e.g. Early dispersal due to monsoon advisory"
-                  value={notifSubject}
-                  onChange={(e) => setNotifSubject(e.target.value)}
-                  required
-                />
-              </div>
+                <Button type="submit" variant="gradient" disabled={notifSending}>
+                  <Send className="h-4 w-4" />
+                  {notifSending ? 'Sending...' : 'Send Notification'}
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-[#2D2D2D]">
-                  Message *
-                </label>
-                <textarea
-                  rows={3}
-                  placeholder="Write important safety or school announcement..."
-                  value={notifMessage}
-                  onChange={(e) => setNotifMessage(e.target.value)}
-                  className="w-full rounded-xl border border-gray-200 px-3 py-2 text-sm focus:border-[#E91E7B] focus:outline-none"
-                  required
-                />
-              </div>
-
-              {notifSent && (
-                <p className="rounded-xl bg-emerald-50 p-3 text-xs font-semibold text-emerald-700 border border-emerald-200">
-                  Notification sent! Parents will see it immediately on their Safety Alerts page.
-                </p>
+          <Card className="lg:col-span-6">
+            <CardHeader>
+              <CardTitle>Sent School Announcements ({sentAnnouncements.length})</CardTitle>
+              <p className="text-xs text-[#6B7280]">
+                Delivery log of announcements sent to students, bus routes, and parents.
+              </p>
+            </CardHeader>
+            <CardContent className="space-y-3 max-h-[460px] overflow-y-auto">
+              {sentAnnouncements.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#F3D9E5] bg-[#FFF7FA] p-6 text-center text-xs text-[#6B7280]">
+                  No school announcements sent yet. Use the form on the left to notify a
+                  student&rsquo;s parent, a bus route, or all parents.
+                </div>
+              ) : (
+                sentAnnouncements.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-start justify-between gap-3 rounded-2xl border border-[#F3D9E5] bg-[#FFF7FA] p-3.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedNotif({ item, readOnlyStatus: true })
+                      }
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <p className="text-xs font-bold text-[#2D2D2D]">{item.title}</p>
+                      {item.description && (
+                        <p className="mt-0.5 text-[11px] text-[#6B7280] line-clamp-2">
+                          {item.description}
+                        </p>
+                      )}
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px] text-gray-500">
+                        <span>
+                          {formatNotificationDisplayTime(item.timestamp, item.displayTime)}
+                        </span>
+                        {item.metadata?.recipientLabel && (
+                          <Badge variant="info">{item.metadata.recipientLabel}</Badge>
+                        )}
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          setSelectedNotif({ item, readOnlyStatus: true })
+                        }
+                        aria-label={`Inspect sent notice: ${item.title}`}
+                      >
+                        <Eye className="h-3.5 w-3.5 text-[#8B1A4A]" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => deleteNotification(item.id)}
+                        aria-label={`Delete sent notice: ${item.title}`}
+                        className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                ))
               )}
-
-              <Button type="submit" variant="gradient">
-                <Send className="h-4 w-4" />
-                Send Notification
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
+        </div>
       )}
+
+      <NotificationDetailModal
+        notification={selectedNotif?.item || null}
+        open={Boolean(selectedNotif)}
+        onClose={() => setSelectedNotif(null)}
+        readOnlyStatus={selectedNotif?.readOnlyStatus}
+        onMarkRead={markNotificationRead}
+        onMarkUnread={markNotificationUnread}
+        onDelete={deleteNotification}
+        onCustomAction={
+          selectedNotif?.item.type === 'emergency_submitted'
+            ? () => {
+                setSelectedNotif(null);
+                setActiveTab('otp_verify');
+              }
+            : undefined
+        }
+        actionLabel={
+          selectedNotif?.item.type === 'emergency_submitted'
+            ? 'Open OTP Gate Verify'
+            : undefined
+        }
+      />
     </div>
   );
 }

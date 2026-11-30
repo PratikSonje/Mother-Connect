@@ -28,6 +28,7 @@ export function ChildList() {
   const children = allChildren.filter((c) => c.parentId === currentUser.id);
   const [modalOpen, setModalOpen] = React.useState(false);
   const [editingChild, setEditingChild] = React.useState<Child | null>(null);
+  const [confirmDeleteChild, setConfirmDeleteChild] = React.useState<Child | null>(null);
 
   const handleOpenAdd = () => {
     setEditingChild(null);
@@ -132,7 +133,7 @@ export function ChildList() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => deleteChild(child.id)}
+                    onClick={() => setConfirmDeleteChild(child)}
                     className="rounded-lg p-2 text-gray-500 hover:bg-red-50 hover:text-red-600"
                     aria-label={`Delete ${child.name}`}
                   >
@@ -211,6 +212,59 @@ export function ChildList() {
           onSubmitChild={handleSave}
           onCancel={() => setModalOpen(false)}
         />
+      </Modal>
+
+      <Modal
+        open={Boolean(confirmDeleteChild)}
+        onClose={() => setConfirmDeleteChild(null)}
+        title={`Remove ${confirmDeleteChild?.name || 'Child Profile'}?`}
+        description="Active pickup passes for this child will be automatically cleared, and the student will be removed from active bus manifests."
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-[#6B7280] leading-relaxed">
+            You can archive the student into School Admin&rsquo;s{' '}
+            <strong>Deleted Student Profiles</strong> section or auto-delete it
+            permanently right away.
+          </p>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setConfirmDeleteChild(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="border-amber-200 text-amber-800 hover:bg-amber-50"
+              onClick={() => {
+                if (confirmDeleteChild) {
+                  deleteChild(confirmDeleteChild.id, false);
+                  setConfirmDeleteChild(null);
+                }
+              }}
+            >
+              Remove Profile
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              onClick={() => {
+                if (confirmDeleteChild) {
+                  deleteChild(confirmDeleteChild.id, true);
+                  setConfirmDeleteChild(null);
+                }
+              }}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Auto-Delete Permanently
+            </Button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

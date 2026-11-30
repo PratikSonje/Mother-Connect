@@ -58,10 +58,13 @@ model Child {
   schoolLabel          String
   schoolLat            Float
   schoolLng            Float
+  deletedAt            String?
+  deletedReason        String?
   createdAt            DateTime @default(now())
 
   @@index([parentId])
   @@index([busNo])
+  @@index([deletedAt])
 }
 
 model Caregiver {
@@ -133,6 +136,7 @@ model Notification {
   displayTime   String
   read          Boolean @default(false)
   link          String?
+  metadata      String?
 
   @@index([userId])
   @@index([recipientRole])

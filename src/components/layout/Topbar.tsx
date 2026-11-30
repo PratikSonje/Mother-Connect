@@ -3,12 +3,15 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Bell, CheckCheck, Clock, Menu, Sparkles } from 'lucide-react';
+import { Bell, CheckCheck, Clock, Eye, Menu, Sparkles, Trash2 } from 'lucide-react';
 import { Logo } from './Logo';
 import { ClerkUserMenu } from './ClerkUserMenu';
 import { DemoUserMenu } from './DemoUserMenu';
+import { NotificationDetailModal } from '@/components/notifications/NotificationDetailModal';
 import { isClerkConfigured } from '@/lib/clerk-config';
+import { formatNotificationDisplayTime } from '@/lib/utils';
 import { useAppStore } from '@/store/useAppStore';
+import type { NotificationItem } from '@/types';
 
 interface TopbarProps {
   mode: 'parent' | 'admin';
@@ -22,12 +25,21 @@ export function Topbar({ mode, onOpenMenu, title }: TopbarProps) {
   const {
     currentUser,
     notifications,
+    hydrateFromServer,
     markNotificationRead,
+    markNotificationUnread,
     markAllNotificationsRead,
+    deleteNotification,
   } = useAppStore();
 
   const [notifOpen, setNotifOpen] = React.useState(false);
+  const [selectedNotifId, setSelectedNotifId] = React.useState<string | null>(null);
   const notifRef = React.useRef<HTMLDivElement>(null);
+
+  const selectedNotif: NotificationItem | null = React.useMemo(
+    () => notifications.find((n) => n.id === selectedNotifId) || null,
+    [notifications, selectedNotifId]
+  );
 
   React.useEffect(() => {
     const onMouseDown = (e: MouseEvent) => {
@@ -93,7 +105,13 @@ export function Topbar({ mode, onOpenMenu, title }: TopbarProps) {
         <div className="relative" ref={notifRef}>
           <button
             type="button"
-            onClick={() => setNotifOpen((prev) => !prev)}
+            onClick={() => {
+              const next = !notifOpen;
+              setNotifOpen(next);
+              if (next) {
+                hydrateFromServer(mode === 'admin' ? 'admin' : 'parent');
+              }
+            }}
             className="relative flex h-10 w-10 items-center justify-center rounded-full border border-[#F5D0E0] bg-white text-[#8B1A4A] hover:bg-[#FFF0F5] transition-colors"
             aria-label="View notifications"
             aria-expanded={notifOpen}
@@ -147,27 +165,21 @@ export function Topbar({ mode, onOpenMenu, title }: TopbarProps) {
                   </div>
                 ) : (
                   relevantNotifications.slice(0, 8).map((item) => (
-                    <button
+                    <div
                       key={item.id}
-                      type="button"
-                      onClick={() => {
-                        markNotificationRead(item.id);
-                        if (mode === 'admin') {
-                          openAdminTab(
-                            item.type === 'emergency_submitted'
-                              ? 'otp_verify'
-                              : 'alerts'
-                          );
-                        } else {
-                          setNotifOpen(false);
-                          router.push(item.link || '/notifications');
-                        }
-                      }}
-                      className={`w-full px-4 py-3 text-left transition-colors hover:bg-[#FFF7FA] ${
+                      className={`group flex items-start gap-2 px-4 py-3 transition-colors hover:bg-[#FFF7FA] ${
                         !item.read ? 'bg-[#FFF9FB]' : 'bg-white'
                       }`}
                     >
-                      <div className="flex items-start gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!item.read) markNotificationRead(item.id);
+                          setNotifOpen(false);
+                          setSelectedNotifId(item.id);
+                        }}
+                        className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
+                      >
                         <span
                           className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
                             item.read ? 'bg-gray-200' : 'bg-[#E91E7B]'
@@ -184,11 +196,28 @@ export function Topbar({ mode, onOpenMenu, title }: TopbarProps) {
                           )}
                           <p className="mt-1 inline-flex items-center gap-1 text-[10px] text-gray-400">
                             <Clock className="h-3 w-3" />
-                            {item.displayTime}
+                            {formatNotificationDisplayTime(
+                              item.timestamp,
+                              item.displayTime
+                            )}
+                            <span className="ml-1 inline-flex items-center gap-0.5 text-[#E91E7B] font-medium">
+                              <Eye className="h-2.5 w-2.5" /> Details
+                            </span>
                           </p>
                         </div>
-                      </div>
-                    </button>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deleteNotification(item.id);
+                        }}
+                        aria-label={`Delete notification: ${item.title}`}
+                        className="mt-0.5 shrink-0 rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600 transition-colors"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   ))
                 )}
               </div>
@@ -218,6 +247,34 @@ export function Topbar({ mode, onOpenMenu, title }: TopbarProps) {
 
         {clerkActive ? <ClerkUserMenu mode={mode} /> : <DemoUserMenu />}
       </div>
+
+      <NotificationDetailModal
+        notification={selectedNotif}
+        open={Boolean(selectedNotif)}
+        onClose={() => setSelectedNotifId(null)}
+        onMarkRead={markNotificationRead}
+        onMarkUnread={markNotificationUnread}
+        onDelete={deleteNotification}
+        onCustomAction={
+          mode === 'admin' && selectedNotif
+            ? () => {
+                const targetTab =
+                  selectedNotif.type === 'emergency_submitted'
+                    ? 'otp_verify'
+                    : 'alerts';
+                setSelectedNotifId(null);
+                openAdminTab(targetTab);
+              }
+            : undefined
+        }
+        actionLabel={
+          mode === 'admin'
+            ? selectedNotif?.type === 'emergency_submitted'
+              ? 'Open OTP Verification'
+              : 'Open Admin Alerts'
+            : undefined
+        }
+      />
     </header>
   );
 }

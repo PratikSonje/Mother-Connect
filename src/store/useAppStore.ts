@@ -15,7 +15,14 @@ import {
   INITIAL_PICKUP_REQUESTS,
   INITIAL_SCHOOL_STUDENTS_EXTRA,
 } from '@/data/sampleData';
-import { generateDemoOtp, hashSecret, sanitizeInput } from '@/lib/utils';
+import {
+  formatDateKeyInZone,
+  formatTimeInZone,
+  generateDemoOtp,
+  getClientTimeZone,
+  hashSecret,
+  sanitizeInput,
+} from '@/lib/utils';
 import type {
   AdminParentSummary,
   Caregiver,
@@ -32,11 +39,7 @@ import type {
 } from '@/types';
 
 function formatNowTime(): string {
-  return new Date().toLocaleTimeString('en-IN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  });
+  return formatTimeInZone(new Date(), getClientTimeZone());
 }
 
 async function postPortalAction<T = Record<string, unknown>>(
@@ -47,7 +50,11 @@ async function postPortalAction<T = Record<string, unknown>>(
     const res = await fetch('/api/portal', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, payload }),
+      body: JSON.stringify({
+        action,
+        payload,
+        timeZone: getClientTimeZone(),
+      }),
     });
     const data = await res.json();
     return data;
@@ -65,11 +72,15 @@ interface AppState {
   currentUser: ParentUser;
   loggedInDriver: DriverAccount | null;
   children: Child[];
+  deletedChildren: Child[];
   extraSchoolStudents: SchoolStudentRecord[];
   drivers: DriverAccount[];
   caregivers: Caregiver[];
   pickupRequests: PickupRequest[];
   notifications: NotificationItem[];
+  sentAnnouncements: NotificationItem[];
+  dismissedNotificationIds: string[];
+  autoCleanedCount: number;
   handoverRecords: HandoverRecord[];
   adminParents: AdminParentSummary[];
   activeToast: NotificationItem | null;
@@ -112,7 +123,10 @@ interface AppState {
   // Child CRUD
   addChild: (child: Omit<Child, 'id' | 'parentId'>) => Child;
   updateChild: (id: string, updates: Partial<Child>) => void;
-  deleteChild: (id: string) => void;
+  deleteChild: (id: string, autoDelete?: boolean) => void;
+  adminDeleteStudent: (id: string, permanent?: boolean) => Promise<void>;
+  restoreDeletedStudent: (id: string) => Promise<void>;
+  purgeDeletedStudents: (id?: string) => Promise<void>;
 
   // Event-driven Bus & School Lifecycle Triggers
   markChildBoardedBus: (childId: string, locationLabel?: string) => void;
@@ -140,13 +154,19 @@ interface AppState {
 
   // Notifications
   markNotificationRead: (id: string) => void;
+  markNotificationUnread: (id: string) => void;
   markAllNotificationsRead: (role?: NotificationRecipient) => void;
+  deleteNotification: (id: string) => void;
+  clearReadNotifications: (role: 'parent' | 'school_admin') => void;
   sendAdminNotification: (input: {
     subject: string;
     message: string;
     recipientLabel: string;
     targetUserId?: string;
-  }) => void;
+    targetType?: 'all' | 'student' | 'route';
+    childId?: string;
+    routeName?: string;
+  }) => Promise<{ ok: true; recipientCount: number } | { ok: false; error: string }>;
   dismissToast: () => void;
 
   // Clear all data
@@ -161,11 +181,15 @@ export const useAppStore = create<AppState>()(
       currentUser: DEFAULT_PARENT_USER,
       loggedInDriver: null,
       children: INITIAL_CHILDREN,
+      deletedChildren: [],
       extraSchoolStudents: INITIAL_SCHOOL_STUDENTS_EXTRA,
       drivers: INITIAL_DRIVERS,
       caregivers: INITIAL_CAREGIVERS,
       pickupRequests: INITIAL_PICKUP_REQUESTS,
       notifications: INITIAL_NOTIFICATIONS,
+      sentAnnouncements: [],
+      dismissedNotificationIds: [],
+      autoCleanedCount: 0,
       handoverRecords: INITIAL_HANDOVER_RECORDS,
       adminParents: ADMIN_PARENTS_LIST,
       activeToast: null,
@@ -199,11 +223,14 @@ export const useAppStore = create<AppState>()(
               set({
                 adminParents: data.adminParents || [],
                 children: data.children || [],
+                deletedChildren: data.deletedChildren || [],
                 caregivers: data.caregivers || [],
                 drivers: data.drivers || [],
                 pickupRequests: data.pickupRequests || [],
                 handoverRecords: data.handoverRecords || [],
                 notifications: data.notifications || [],
+                sentAnnouncements: data.sentAnnouncements || [],
+                autoCleanedCount: Number(data.autoCleanedCount || 0),
               });
             } else if (portal === 'driver') {
               set({
@@ -211,12 +238,14 @@ export const useAppStore = create<AppState>()(
                 children: data.children || [],
               });
             } else {
+              const dismissed = new Set(get().dismissedNotificationIds || []);
+              const serverNotifs = (data.notifications || []) as NotificationItem[];
               set((state) => ({
                 currentUser: data.currentUser || state.currentUser,
                 children: data.children || [],
                 caregivers: data.caregivers || [],
                 pickupRequests: data.pickupRequests || [],
-                notifications: data.notifications || [],
+                notifications: serverNotifs.filter((n) => !dismissed.has(n.id)),
                 drivers: data.drivers || state.drivers,
               }));
             }
@@ -400,7 +429,7 @@ export const useAppStore = create<AppState>()(
           username: cleanUsername,
           passwordHash,
           active: true,
-          createdAt: new Date().toISOString().split('T')[0],
+          createdAt: formatDateKeyInZone(new Date(), getClientTimeZone()),
         };
         set((state) => ({
           drivers: [newDriver, ...state.drivers],
@@ -473,11 +502,71 @@ export const useAppStore = create<AppState>()(
         }
       },
 
-      deleteChild: (id) => {
+      deleteChild: (id, autoDelete = false) => {
+        const target = get().children.find((c) => c.id === id);
         set((state) => ({
           children: state.children.filter((c) => c.id !== id),
+          deletedChildren:
+            !autoDelete && target
+              ? [
+                  {
+                    ...target,
+                    deletedAt: `${formatDateKeyInZone(new Date(), getClientTimeZone())} ${formatNowTime()}`,
+                    deletedReason: 'Removed by Parent',
+                  },
+                  ...state.deletedChildren,
+                ]
+              : state.deletedChildren,
+          pickupRequests: state.pickupRequests.filter(
+            (pr) => !(pr.childId === id && pr.status !== 'completed')
+          ),
         }));
-        postPortalAction('delete_child', { id });
+        postPortalAction('delete_child', { id, autoDelete });
+      },
+
+      adminDeleteStudent: async (id, permanent = false) => {
+        const target = get().children.find((c) => c.id === id);
+        set((state) => ({
+          children: state.children.filter((c) => c.id !== id),
+          deletedChildren:
+            !permanent && target
+              ? [
+                  {
+                    ...target,
+                    deletedAt: `${formatDateKeyInZone(new Date(), getClientTimeZone())} ${formatNowTime()}`,
+                    deletedReason: 'Removed by School Admin',
+                  },
+                  ...state.deletedChildren,
+                ]
+              : state.deletedChildren,
+          pickupRequests: state.pickupRequests.filter(
+            (pr) => !(pr.childId === id && pr.status !== 'completed')
+          ),
+        }));
+        await postPortalAction('admin_delete_student', { id, permanent });
+      },
+
+      restoreDeletedStudent: async (id) => {
+        const target = get().deletedChildren.find((c) => c.id === id);
+        set((state) => ({
+          deletedChildren: state.deletedChildren.filter((c) => c.id !== id),
+          children: target
+            ? [
+                ...state.children,
+                { ...target, deletedAt: undefined, deletedReason: undefined },
+              ]
+            : state.children,
+        }));
+        await postPortalAction('restore_student', { id });
+      },
+
+      purgeDeletedStudents: async (id) => {
+        set((state) => ({
+          deletedChildren: id
+            ? state.deletedChildren.filter((c) => c.id !== id)
+            : [],
+        }));
+        await postPortalAction('purge_deleted_students', id ? { id } : {});
       },
 
       markChildBoardedBus: (childId, locationLabel) => {
@@ -553,7 +642,7 @@ export const useAppStore = create<AppState>()(
       },
 
       addCaregiver: (caregiverInput) => {
-        const today = new Date().toISOString().split('T')[0];
+        const today = formatDateKeyInZone(new Date(), getClientTimeZone());
         const nowTime = formatNowTime();
         const newCaregiver: Caregiver = {
           ...caregiverInput,
@@ -860,6 +949,15 @@ export const useAppStore = create<AppState>()(
         postPortalAction('mark_notification_read', { id });
       },
 
+      markNotificationUnread: (id) => {
+        set((state) => ({
+          notifications: state.notifications.map((n) =>
+            n.id === id ? { ...n, read: false } : n
+          ),
+        }));
+        postPortalAction('mark_notification_unread', { id });
+      },
+
       markAllNotificationsRead: (role) => {
         set((state) => ({
           notifications: state.notifications.map((n) =>
@@ -871,9 +969,83 @@ export const useAppStore = create<AppState>()(
         postPortalAction('mark_all_notifications_read', { role });
       },
 
-      sendAdminNotification: ({ subject, message, recipientLabel, targetUserId }) => {
+      deleteNotification: (id) => {
+        const target = get().notifications.find((n) => n.id === id);
+        set((state) => ({
+          notifications: state.notifications.filter((n) => n.id !== id),
+          sentAnnouncements: state.sentAnnouncements.filter((n) => n.id !== id),
+          dismissedNotificationIds:
+            target?.userId === 'all'
+              ? Array.from(new Set([...state.dismissedNotificationIds, id]))
+              : state.dismissedNotificationIds,
+        }));
+        postPortalAction('delete_notification', { id });
+      },
+
+      clearReadNotifications: (role) => {
+        const toDismiss = get()
+          .notifications.filter(
+            (n) =>
+              n.read &&
+              n.userId === 'all' &&
+              (n.recipientRole === role || n.recipientRole === 'both')
+          )
+          .map((n) => n.id);
+        set((state) => ({
+          notifications: state.notifications.filter(
+            (n) =>
+              !(
+                n.read &&
+                (n.recipientRole === role || n.recipientRole === 'both')
+              )
+          ),
+          dismissedNotificationIds: Array.from(
+            new Set([...state.dismissedNotificationIds, ...toDismiss])
+          ),
+        }));
+        postPortalAction('clear_read_notifications', { role });
+      },
+
+      sendAdminNotification: async ({
+        subject,
+        message,
+        recipientLabel,
+        targetUserId,
+        targetType = 'all',
+        childId,
+        routeName,
+      }) => {
         const cleanSubject = sanitizeInput(subject);
         const cleanMessage = sanitizeInput(message);
+        const res = await postPortalAction<{
+          notification?: NotificationItem;
+          recipientCount?: number;
+        }>('send_admin_notification', {
+          subject: cleanSubject,
+          message: cleanMessage,
+          recipientLabel,
+          targetUserId: targetUserId || 'all',
+          targetType,
+          childId,
+          routeName,
+        });
+
+        if (res && res.dbConfigured !== false) {
+          if (!res.ok || !res.notification) {
+            return {
+              ok: false as const,
+              error: res.error || 'Could not send notification. Please verify Admin login.',
+            };
+          }
+          set((state) => ({
+            sentAnnouncements: [res.notification!, ...state.sentAnnouncements],
+          }));
+          return {
+            ok: true as const,
+            recipientCount: res.recipientCount || 1,
+          };
+        }
+
         const nowTime = formatNowTime();
         const notif: NotificationItem = {
           id: `notif_${nanoid(6)}`,
@@ -887,17 +1059,21 @@ export const useAppStore = create<AppState>()(
           displayTime: `Today, ${nowTime}`,
           read: false,
           link: '/notifications',
+          metadata: {
+            senderName: 'School Administrator',
+            recipientLabel,
+            childId,
+            busRoute: routeName,
+            targetScope: targetType,
+            recipientCount: 1,
+          },
         };
         set((state) => ({
+          sentAnnouncements: [notif, ...state.sentAnnouncements],
           notifications: [notif, ...state.notifications],
           activeToast: notif,
         }));
-        postPortalAction('send_admin_notification', {
-          subject: cleanSubject,
-          message: cleanMessage,
-          recipientLabel,
-          targetUserId: targetUserId || 'all',
-        });
+        return { ok: true as const, recipientCount: 1 };
       },
 
       dismissToast: () => set({ activeToast: null }),
@@ -906,11 +1082,15 @@ export const useAppStore = create<AppState>()(
         postPortalAction('clear_parent_data');
         set({
           children: [],
+          deletedChildren: [],
           extraSchoolStudents: [],
           drivers: [],
           caregivers: [],
           pickupRequests: [],
           notifications: [],
+          sentAnnouncements: [],
+          dismissedNotificationIds: [],
+          autoCleanedCount: 0,
           handoverRecords: [],
           adminParents: [],
           activeToast: null,

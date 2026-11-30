@@ -2,15 +2,16 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { ArrowRight, Calendar, Heart, ShieldCheck, Users } from 'lucide-react';
+import { ArrowRight, Calendar, Eye, Heart, ShieldCheck, Trash2, Users } from 'lucide-react';
 import { StatsCards } from '@/components/dashboard/StatsCards';
 import { ChildCard } from '@/components/dashboard/ChildCard';
 import { QuickActions } from '@/components/dashboard/QuickActions';
+import { NotificationDetailModal } from '@/components/notifications/NotificationDetailModal';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { useAppStore } from '@/store/useAppStore';
 import { APP_HERO_QUOTE } from '@/lib/constants';
-import { getInitials } from '@/lib/utils';
+import { formatNotificationDisplayTime, getInitials } from '@/lib/utils';
 
 export default function DashboardPage() {
   const {
@@ -19,6 +20,9 @@ export default function DashboardPage() {
     caregivers: allCaregivers,
     notifications,
     pickupRequests: allPickups,
+    markNotificationRead,
+    markNotificationUnread,
+    deleteNotification,
   } = useAppStore();
 
   const children = allChildren.filter((c) => c.parentId === currentUser.id);
@@ -26,6 +30,7 @@ export default function DashboardPage() {
   const pickupRequests = allPickups.filter((p) => p.parentId === currentUser.id);
 
   const [todayLabel, setTodayLabel] = React.useState('Today');
+  const [selectedNotifId, setSelectedNotifId] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     const formatted = new Date().toLocaleDateString('en-IN', {
@@ -42,9 +47,11 @@ export default function DashboardPage() {
     .filter(
       (n) =>
         (n.recipientRole === 'parent' || n.recipientRole === 'both') &&
-        n.userId === currentUser.id
+        (n.userId === currentUser.id || n.userId === 'all' || !n.userId)
     )
-    .slice(0, 3);
+    .slice(0, 4);
+  const selectedNotif =
+    notifications.find((n) => n.id === selectedNotifId) || null;
   const activePickup = pickupRequests.find((p) => p.status !== 'completed');
   const approvedCaregivers = caregivers.filter((c) => c.status === 'approved');
 
@@ -200,17 +207,41 @@ export default function DashboardPage() {
                 latestAlerts.map((item) => (
                   <div
                     key={item.id}
-                    className="flex items-start justify-between gap-3 rounded-2xl border border-gray-100 bg-[#FFF7FA] p-3.5"
+                    className="flex items-start justify-between gap-3 rounded-2xl border border-gray-100 bg-[#FFF7FA] p-3.5 transition-colors hover:border-[#F5C2D7]"
                   >
-                    <div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!item.read) markNotificationRead(item.id);
+                        setSelectedNotifId(item.id);
+                      }}
+                      className="min-w-0 flex-1 text-left"
+                    >
                       <p className="text-sm font-medium text-[#2D2D2D]">{item.title}</p>
                       {item.description && (
-                        <p className="mt-0.5 text-xs text-[#6B7280]">{item.description}</p>
+                        <p className="mt-0.5 text-xs text-[#6B7280] line-clamp-2">
+                          {item.description}
+                        </p>
                       )}
-                    </div>
-                    <div className="flex flex-col items-end gap-1 shrink-0">
-                      <span className="text-[11px] text-[#6B7280]">{item.displayTime}</span>
-                      {!item.read && <Badge variant="pink">New</Badge>}
+                      <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#E91E7B]">
+                        <Eye className="h-3 w-3" /> View Details
+                      </span>
+                    </button>
+                    <div className="flex flex-col items-end gap-1.5 shrink-0">
+                      <span className="text-[11px] text-[#6B7280]">
+                        {formatNotificationDisplayTime(item.timestamp, item.displayTime)}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {!item.read && <Badge variant="pink">New</Badge>}
+                        <button
+                          type="button"
+                          onClick={() => deleteNotification(item.id)}
+                          aria-label={`Delete alert: ${item.title}`}
+                          className="rounded-lg p-1 text-gray-400 hover:bg-red-50 hover:text-red-600 transition-colors"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ))
@@ -261,6 +292,15 @@ export default function DashboardPage() {
           )}
         </div>
       </div>
+
+      <NotificationDetailModal
+        notification={selectedNotif}
+        open={Boolean(selectedNotif)}
+        onClose={() => setSelectedNotifId(null)}
+        onMarkRead={markNotificationRead}
+        onMarkUnread={markNotificationUnread}
+        onDelete={deleteNotification}
+      />
     </div>
   );
 }

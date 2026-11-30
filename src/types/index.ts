@@ -76,6 +76,8 @@ export interface Child {
   photo?: string | null;
   pickupLocation: GeoPoint;
   schoolLocation: GeoPoint;
+  deletedAt?: string;
+  deletedReason?: string;
 }
 
 export interface Caregiver {
@@ -116,6 +118,22 @@ export interface PickupRequest {
   handoverTime?: string;
 }
 
+export interface NotificationMetadata {
+  senderName?: string;
+  recipientLabel?: string;
+  childId?: string;
+  childName?: string;
+  busNo?: string;
+  busRoute?: string;
+  schoolName?: string;
+  locationLabel?: string;
+  caregiverName?: string;
+  otp?: string;
+  staffName?: string;
+  targetScope?: 'all' | 'student' | 'route' | 'system';
+  recipientCount?: number;
+}
+
 export interface NotificationItem {
   id: string;
   userId: string;
@@ -128,6 +146,7 @@ export interface NotificationItem {
   displayTime: string;
   read: boolean;
   link?: string;
+  metadata?: NotificationMetadata;
 }
 
 export interface BusTelemetry {
